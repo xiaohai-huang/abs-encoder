@@ -12,23 +12,10 @@
  */
 #include <cstdio>
 
+#include "check.h"
 #include "gear_decode.h"
 #include "gear_train_sim.h" /* GearTrainSim: the same plant as the chip sim */
 #include "mt6701.h"         /* Mt6701::AngleMax */
-
-static int _totalChecks = 0;
-static int _failedChecks = 0;
-
-#define CHECK(cond)                                                          \
-    do                                                                       \
-    {                                                                        \
-        _totalChecks++;                                                      \
-        if (!(cond))                                                         \
-        {                                                                    \
-            _failedChecks++;                                                 \
-            std::printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);    \
-        }                                                                    \
-    } while (0)
 
 /* All four readings with the input shaft `shaftCounts` past zero (1/16384
  * input revolution).  The plant is shared with the chip simulator: a driven
@@ -69,11 +56,11 @@ static void CheckDecodeAt(uint32_t turns, uint16_t sunAngle)
     GearDecoder decoder;
     GearPosition position = decoder.Decode(angles);
 
-    _totalChecks++;
+    SimCheck::Total()++;
     if (!position.IsValid || position.Turns != turns ||
         position.Angle != sunAngle)
     {
-        _failedChecks++;
+        SimCheck::Failed()++;
         std::printf("  FAIL %u turns + %u/16384 -> decoded %u turns + "
                     "%u/16384 (valid %d)\n",
                     turns, sunAngle, position.Turns, position.Angle,
@@ -979,7 +966,5 @@ int main()
     TestMisreadInvariants();
     TestFullRangeSweep();
 
-    std::printf("%d/%d checks passed\n", _totalChecks - _failedChecks,
-                _totalChecks);
-    return _failedChecks != 0 ? 1 : 0;
+    return SimCheck::Report();
 }

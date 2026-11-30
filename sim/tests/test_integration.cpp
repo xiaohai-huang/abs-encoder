@@ -1,6 +1,6 @@
 /**
- * @file sim_main.cpp
- * @brief PC test harness: drives the same protocol logic used by the
+ * @file test_integration.cpp
+ * @brief PC integration harness: drives the same protocol logic used by the
  *        firmware against simulated MT6701 chips (one per encoder role,
  *        two SPI buses).
  *
@@ -9,26 +9,13 @@
 #include <cstdio>
 #include <cstring>
 
+#include "check.h"
 #include "hal.h"
 #include "mt6701.h"
 #include "mt6701_slave_sim.h"
 #include "gear_decode.h"
 #include "i2c_pos.h"
 #include "app_entry.h" /* AppProcessSample: the firmware sample loop */
-
-static int _totalChecks = 0;
-static int _failedChecks = 0;
-
-#define CHECK(cond)                                                          \
-    do                                                                       \
-    {                                                                        \
-        _totalChecks++;                                                      \
-        if (!(cond))                                                         \
-        {                                                                    \
-            _failedChecks++;                                                 \
-            std::printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);    \
-        }                                                                    \
-    } while (0)
 
 /* Bytes 0x07..0x0A of every full-map read: the constant full-scale count
  * 7429 * 16384 - 1 = 121,716,735 = 0x07413FFF, little-endian
@@ -803,7 +790,5 @@ int main()
     TestEncoderDiagnostics();
     TestGearAngles();
 
-    std::printf("%d/%d checks passed\n", _totalChecks - _failedChecks,
-                _totalChecks);
-    return _failedChecks != 0 ? 1 : 0;
+    return SimCheck::Report();
 }

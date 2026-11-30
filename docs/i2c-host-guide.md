@@ -550,7 +550,7 @@ with the STM32 HAL that is `0x50 << 1 = 0xA0`; passing raw `0x50`
 silently addresses `0x28`.
 
 > Firmware developers can reproduce every failure above in the PC sim:
-> `sim/mt6701_slave_sim.cpp` injects track loss, bad field, stuck chips
+> `sim/model/mt6701_slave_sim.cpp` injects track loss, bad field, stuck chips
 > and CRC corruption (`SetTrackLoss` / `SetFieldStatus` / `SetStuck` /
-> `SetCrcBroken`), and `sim/sim_main.cpp` checks the resulting byte
-> patterns.
+> `SetCrcBroken`), and `sim/tests/test_integration.cpp` checks the resulting
+> byte patterns.

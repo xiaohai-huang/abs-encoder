@@ -1,10 +1,10 @@
 /**
- * @file interactive_main.cpp
+ * @file console_main.cpp
  * @brief Interactive console for the PC simulation: move the modelled
  *        input shaft, read the fake MT6701s over the real SSI path, run the
  *        firmware sample loop and inspect the I2C register map.
  *
- * Build and run from sim/:  make interactive   (or ./build/enc-shell)
+ * Build and run from sim/:  make console   (or ./build/enc-console)
  */
 #include <cstdint>
 #include <cstdio>
@@ -19,11 +19,15 @@
 #include "i2c_pos.h"
 #include "mt6701.h"
 #include "mt6701_slave_sim.h"
+#include "sim_control.h"
 #include "sim_util.h"
 
 namespace
 {
 constexpr uint8_t RoleCount = static_cast<uint8_t>(EncoderRole::RoleCount);
+
+/* Fault-injection state mirrored into the fake chips (shared with the GUI). */
+RoleArray<SimControl::FaultState> _faults = {};
 
 /* Read the four chips the way the firmware does and print what came back. */
 void ReadAll()
@@ -121,38 +125,37 @@ void ApplyFault(const char* roleText, const char* kind,
         return;
     }
 
-    const bool enabled = std::strcmp(valueText, "off") != 0;
-    if (std::strcmp(kind, "track") == 0 ||
-        std::strcmp(kind, "trackloss") == 0)
+    const long value =
+        std::strcmp(kind, "field") == 0
+            ? std::strtol(valueText, nullptr, 10)
+            : (std::strcmp(valueText, "off") == 0 ? 0L : 1L);
+    if (!SimControl::ApplyFault(_faults, role, kind, value))
     {
-        Mt6701SlaveSim::SetTrackLoss(role, enabled);
-        std::printf("%s track loss %s\n", RoleName(role),
-                    enabled ? "on" : "off");
+        std::printf("unknown fault '%s' (track, field, crc, stuck)\n", kind);
+        return;
     }
-    else if (std::strcmp(kind, "crc") == 0)
+
+    const SimControl::FaultState& fault = _faults[role];
+    if (std::strcmp(kind, "field") == 0)
     {
-        Mt6701SlaveSim::SetCrcBroken(role, enabled);
-        std::printf("%s CRC corruption %s\n", RoleName(role),
-                    enabled ? "on" : "off");
+        std::printf("%s field status %u\n", RoleName(role),
+                    static_cast<unsigned>(fault.Field));
+        return;
+    }
+
+    const char* label = "track loss";
+    bool        enabled = fault.Track;
+    if (std::strcmp(kind, "crc") == 0)
+    {
+        label = "CRC corruption";
+        enabled = fault.Crc;
     }
     else if (std::strcmp(kind, "stuck") == 0)
     {
-        Mt6701SlaveSim::SetStuck(role, enabled);
-        std::printf("%s stuck output %s\n", RoleName(role),
-                    enabled ? "on" : "off");
+        label = "stuck output";
+        enabled = fault.Stuck;
     }
-    else if (std::strcmp(kind, "field") == 0)
-    {
-        const unsigned status = static_cast<unsigned>(std::atoi(valueText));
-        Mt6701SlaveSim::SetFieldStatus(
-            role, static_cast<uint8_t>(status & Mt6701::StatusFieldMask));
-        std::printf("%s field status %u\n", RoleName(role),
-                    status & Mt6701::StatusFieldMask);
-    }
-    else
-    {
-        std::printf("unknown fault '%s' (track, field, crc, stuck)\n", kind);
-    }
+    std::printf("%s %s %s\n", RoleName(role), label, enabled ? "on" : "off");
 }
 
 void PrintHelp()
