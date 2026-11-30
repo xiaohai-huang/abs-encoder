@@ -19,100 +19,29 @@
 #include "i2c_pos.h"
 #include "mt6701.h"
 #include "mt6701_slave_sim.h"
+#include "sim_util.h"
 
 namespace
 {
-const char* RoleName(EncoderRole role)
-{
-    switch (role)
-    {
-    case EncoderRole::Sun:
-        return "Sun";
-    case EncoderRole::Gear1:
-        return "Gear1";
-    case EncoderRole::Gear2:
-        return "Gear2";
-    default:
-        return "Gear3";
-    }
-}
-
-bool ParseRole(const char* text, EncoderRole& role)
-{
-    if (std::strcmp(text, "sun") == 0)
-    {
-        role = EncoderRole::Sun;
-        return true;
-    }
-    if (std::strcmp(text, "g1") == 0 || std::strcmp(text, "gear1") == 0)
-    {
-        role = EncoderRole::Gear1;
-        return true;
-    }
-    if (std::strcmp(text, "g2") == 0 || std::strcmp(text, "gear2") == 0)
-    {
-        role = EncoderRole::Gear2;
-        return true;
-    }
-    if (std::strcmp(text, "g3") == 0 || std::strcmp(text, "gear3") == 0)
-    {
-        role = EncoderRole::Gear3;
-        return true;
-    }
-    return false;
-}
-
-const char* CauseName(uint8_t cause)
-{
-    switch (cause)
-    {
-    case PositionRegister::CauseOk:
-        return "ok";
-    case PositionRegister::CauseMagnetic:
-        return "magnetic";
-    case PositionRegister::CauseNoFrame:
-        return "no-frame";
-    default:
-        return "?";
-    }
-}
-
-const EncoderRole Roles[] = {EncoderRole::Sun, EncoderRole::Gear1,
-                             EncoderRole::Gear2, EncoderRole::Gear3};
-
-uint16_t ReadLe16(const uint8_t* bytes, unsigned index)
-{
-    return static_cast<uint16_t>(bytes[index] |
-                                 (static_cast<uint16_t>(bytes[index + 1u])
-                                  << 8u));
-}
-
-uint32_t ReadLe32(const uint8_t* bytes, unsigned index)
-{
-    return static_cast<uint32_t>(bytes[index]) |
-           (static_cast<uint32_t>(bytes[index + 1u]) << 8u) |
-           (static_cast<uint32_t>(bytes[index + 2u]) << 16u) |
-           (static_cast<uint32_t>(bytes[index + 3u]) << 24u);
-}
+constexpr uint8_t RoleCount = static_cast<uint8_t>(EncoderRole::RoleCount);
 
 /* Read the four chips the way the firmware does and print what came back. */
 void ReadAll()
 {
-    for (size_t roleIndex = 0u;
-         roleIndex < sizeof(Roles) / sizeof(Roles[0]); roleIndex++)
+    for (uint8_t index = 0u; index < RoleCount; index++)
     {
+        const EncoderRole role = static_cast<EncoderRole>(index);
         Mt6701Sample sample;
-        const int result = Mt6701::ReadSample(hal, Roles[roleIndex], sample);
+        const int result = Mt6701::ReadSample(hal, role, sample);
         if (result == Mt6701::Ok)
         {
             std::printf("  %-5s angle=%5u  status=0x%02X\n",
-                        RoleName(Roles[roleIndex]), sample.Angle,
-                        sample.Status);
+                        RoleName(role), sample.Angle, sample.Status);
         }
         else
         {
             std::printf("  %-5s READ FAILED (%d)  status=0x%02X\n",
-                        RoleName(Roles[roleIndex]), result, sample.Status);
+                        RoleName(role), result, sample.Status);
         }
     }
 }
@@ -120,8 +49,9 @@ void ReadAll()
 void PrintShaft()
 {
     const uint32_t shaft = Mt6701SlaveSim::ShaftPosition();
-    std::printf("shaft: %u turns + %5u/16384  (count %u)\n", shaft / 16384u,
-                shaft % 16384u, shaft);
+    std::printf("shaft: %u turns + %5u/16384  (count %u)\n",
+                shaft / Mt6701::CountsPerTurn,
+                shaft % Mt6701::CountsPerTurn, shaft);
 }
 
 /* One firmware sample: four SSI reads -> decode -> publish to the map. */
@@ -136,7 +66,8 @@ void RunSample()
     const uint32_t count = ReadLe32(bytes, 0u);
     const uint8_t status = bytes[PositionRegister::RegisterStatus];
     std::printf("position: %u turns + %5u/16384  valid=%d  status=0x%02X\n",
-                count / 16384u, count % 16384u,
+                count / Mt6701::CountsPerTurn,
+                count % Mt6701::CountsPerTurn,
                 (status & PositionRegister::StatusValid) != 0u ? 1 : 0,
                 status);
 }
@@ -152,38 +83,36 @@ void DumpMap()
     const uint8_t status = bytes[PositionRegister::RegisterStatus];
     std::printf("I2C map (%u bytes)\n", PositionRegister::RegisterCount);
     std::printf("  0x00 count   : %u  (%u turns + %u/16384)\n", count,
-                count / 16384u, count % 16384u);
+                count / Mt6701::CountsPerTurn,
+                count % Mt6701::CountsPerTurn);
     std::printf("  0x04 status  : 0x%02X  valid=%d\n", status,
                 (status & PositionRegister::StatusValid) != 0u ? 1 : 0);
     std::printf("  0x05 counter : %u\n",
                 ReadLe16(bytes, PositionRegister::RegisterStatus + 1u));
 
-    for (size_t roleIndex = 0u;
-         roleIndex < sizeof(Roles) / sizeof(Roles[0]); roleIndex++)
+    for (uint8_t index = 0u; index < RoleCount; index++)
     {
-        const unsigned angleReg =
-            PositionRegister::GearAngleRegister(Roles[roleIndex]);
-        std::printf("  0x%02X %-5s angle: %u\n", angleReg,
-                    RoleName(Roles[roleIndex]),
+        const EncoderRole role = static_cast<EncoderRole>(index);
+        const unsigned angleReg = PositionRegister::GearAngleRegister(role);
+        std::printf("  0x%02X %-5s angle: %u\n", angleReg, RoleName(role),
                     ReadLe16(bytes, angleReg));
     }
 
-    for (size_t roleIndex = 0u;
-         roleIndex < sizeof(Roles) / sizeof(Roles[0]); roleIndex++)
+    for (uint8_t index = 0u; index < RoleCount; index++)
     {
-        const unsigned diagReg =
-            PositionRegister::DiagnosticsRegister(Roles[roleIndex]);
+        const EncoderRole role = static_cast<EncoderRole>(index);
+        const unsigned diagReg = PositionRegister::DiagnosticsRegister(role);
         std::printf(
             "  0x%02X %-5s diag : cause=%s mg=0x%02X frameFails=%u "
             "statusFails=%u lastFailSeq=%u\n",
-            diagReg, RoleName(Roles[roleIndex]),
-            CauseName(bytes[diagReg]), bytes[diagReg + 1u],
-            ReadLe16(bytes, diagReg + 2u), ReadLe16(bytes, diagReg + 4u),
-            ReadLe16(bytes, diagReg + 6u));
+            diagReg, RoleName(role), CauseName(bytes[diagReg]),
+            bytes[diagReg + 1u], ReadLe16(bytes, diagReg + 2u),
+            ReadLe16(bytes, diagReg + 4u), ReadLe16(bytes, diagReg + 6u));
     }
 }
 
-void ApplyFault(const char* roleText, const char* kind, const char* valueText)
+void ApplyFault(const char* roleText, const char* kind,
+                const char* valueText)
 {
     EncoderRole role;
     if (!ParseRole(roleText, role))
@@ -215,9 +144,10 @@ void ApplyFault(const char* roleText, const char* kind, const char* valueText)
     else if (std::strcmp(kind, "field") == 0)
     {
         const unsigned status = static_cast<unsigned>(std::atoi(valueText));
-        Mt6701SlaveSim::SetFieldStatus(role,
-                                       static_cast<uint8_t>(status & 0x03u));
-        std::printf("%s field status %u\n", RoleName(role), status & 0x03u);
+        Mt6701SlaveSim::SetFieldStatus(
+            role, static_cast<uint8_t>(status & Mt6701::StatusFieldMask));
+        std::printf("%s field status %u\n", RoleName(role),
+                    status & Mt6701::StatusFieldMask);
     }
     else
     {
@@ -291,14 +221,16 @@ int main()
             unsigned sun = 0u;
             const int fields =
                 std::sscanf(line.c_str() + 4, "%u %u", &turns, &sun);
-            if (fields < 1 || turns >= GearConfig::TurnRange || sun >= 16384u)
+            if (fields < 1 || turns >= GearConfig::TurnRange ||
+                sun >= Mt6701::CountsPerTurn)
             {
                 std::printf("usage: pos <turns 0..%u> [sun 0..16383]\n",
                             GearConfig::TurnRange - 1u);
             }
             else
             {
-                Mt6701SlaveSim::SetShaftPosition(turns * 16384u + sun);
+                Mt6701SlaveSim::SetShaftPosition(
+                    turns * Mt6701::CountsPerTurn + sun);
                 PrintShaft();
             }
         }

@@ -53,11 +53,7 @@ static int _failedChecks = 0;
 static GearAngles MakeAngles(uint16_t sun, uint16_t gear1, uint16_t gear2,
                              uint16_t gear3)
 {
-    GearAngles angles;
-    angles.Sun = sun;
-    angles.Gear1 = gear1;
-    angles.Gear2 = gear2;
-    angles.Gear3 = gear3;
+    GearAngles angles = {{sun, gear1, gear2, gear3}};
     return angles;
 }
 
@@ -79,17 +75,17 @@ static GearAngles MakeAngles(uint16_t sun, uint16_t gear1, uint16_t gear2,
 #define DIAG_OK DIAG(PositionRegister::CauseOk, 0u, 0u, 0u, 0u)
 
 /* PositionRegister::Update's third argument: all four wheels clean. */
-static const PositionRegister::ReadResult ReadsOk[PositionRegister::WheelCount] =
+static const PositionRegister::ReadResults ReadsOk = {
     {{PositionRegister::CauseOk, 0u},
      {PositionRegister::CauseOk, 0u},
      {PositionRegister::CauseOk, 0u},
-     {PositionRegister::CauseOk, 0u}};
+     {PositionRegister::CauseOk, 0u}}};
 
 static void TestStaticAngle()
 {
-    std::printf("static angle reads (encoders 0, 1, 3)\n");
+    std::printf("static angle reads (all four encoders)\n");
     const EncoderRole roles[] = {EncoderRole::Sun, EncoderRole::Gear1,
-                                 EncoderRole::Gear3};
+                                 EncoderRole::Gear2, EncoderRole::Gear3};
     const uint16_t testAngles[] = {0u, 1u, 0x1234u, Mt6701::AngleMax};
     for (size_t roleIndex = 0u;
          roleIndex < sizeof(roles) / sizeof(roles[0]); roleIndex++)
@@ -109,16 +105,17 @@ static void TestStaticAngle()
 static void TestEncoderIndependence()
 {
     std::printf("four encoders read independently, no crosstalk\n");
-    const uint16_t expectedAngles[Mt6701::EncoderCount] = {
+    const int roleCount = static_cast<int>(EncoderRole::RoleCount);
+    const uint16_t expectedAngles[static_cast<size_t>(EncoderRole::RoleCount)] = {
         0x1111u, 0x2222u, 0x3333u, 0x0FF0u};
-    for (int roleIndex = 0; roleIndex < Mt6701::EncoderCount; roleIndex++)
+    for (int roleIndex = 0; roleIndex < roleCount; roleIndex++)
     {
         Mt6701SlaveSim::SetAngle(static_cast<EncoderRole>(roleIndex),
                                  expectedAngles[roleIndex]);
     }
 
     Mt6701Sample sample;
-    for (int roleIndex = 0; roleIndex < Mt6701::EncoderCount; roleIndex++)
+    for (int roleIndex = 0; roleIndex < roleCount; roleIndex++)
     {
         EncoderRole role = static_cast<EncoderRole>(roleIndex);
         CHECK(Mt6701::ReadSample(hal, role, sample) == 0);
@@ -169,7 +166,7 @@ static void TestFaults()
 
 static void TestCrc()
 {
-    std::printf("crc-6 validation (encoder 1)\n");
+    std::printf("crc-6 validation (Gear1)\n");
     Mt6701SlaveSim::SetAngle(EncoderRole::Gear1, 0x1234u);
     Mt6701SlaveSim::SetCrcBroken(EncoderRole::Gear1, true);
     Mt6701Sample sample;
@@ -191,19 +188,19 @@ static void TestGearDecodeReadPath()
     for (size_t angleIndex = 0u;
          angleIndex < sizeof(sunAngles) / sizeof(sunAngles[0]); angleIndex++)
     {
-        Mt6701SlaveSim::SetShaftPosition(turns * 16384u +
-                                         sunAngles[angleIndex]);
+        Mt6701SlaveSim::SetShaftPosition(
+            turns * Mt6701::CountsPerTurn + sunAngles[angleIndex]);
 
-        GearAngles angles;
+        GearAngles angles = {};
         Mt6701Sample sample;
         CHECK(Mt6701::ReadSample(hal, EncoderRole::Sun, sample) == 0);
-        angles.Sun = sample.Angle;
+        angles[EncoderRole::Sun] = sample.Angle;
         CHECK(Mt6701::ReadSample(hal, EncoderRole::Gear1, sample) == 0);
-        angles.Gear1 = sample.Angle;
+        angles[EncoderRole::Gear1] = sample.Angle;
         CHECK(Mt6701::ReadSample(hal, EncoderRole::Gear2, sample) == 0);
-        angles.Gear2 = sample.Angle;
+        angles[EncoderRole::Gear2] = sample.Angle;
         CHECK(Mt6701::ReadSample(hal, EncoderRole::Gear3, sample) == 0);
-        angles.Gear3 = sample.Angle;
+        angles[EncoderRole::Gear3] = sample.Angle;
 
         GearDecoder decoder;
         GearPosition position = decoder.Decode(angles);
@@ -223,8 +220,9 @@ static void TestGearDecodeReadPath()
 static void TestMovingShaftReadPath()
 {
     std::printf("moving shaft through the four sequential SSI reads\n");
-    const uint32_t starts[] = {5000u, 4000u * 16384u + 5000u,
-                               (GearConfig::TurnRange - 1u) * 16384u + 5000u};
+    const uint32_t starts[] = {
+        5000u, 4000u * Mt6701::CountsPerTurn + 5000u,
+        (GearConfig::TurnRange - 1u) * Mt6701::CountsPerTurn + 5000u};
     const int32_t skew = 24; /* counts of shaft motion per chip read */
 
     for (size_t startIndex = 0u;
@@ -233,28 +231,29 @@ static void TestMovingShaftReadPath()
         const uint32_t start = starts[startIndex];
         Mt6701SlaveSim::SetShaftPosition(start);
 
-        GearAngles angles;
+        GearAngles angles = {};
         Mt6701Sample sample;
         CHECK(Mt6701::ReadSample(hal, EncoderRole::Sun, sample) == 0);
-        angles.Sun = sample.Angle;
+        angles[EncoderRole::Sun] = sample.Angle;
         Mt6701SlaveSim::AdvanceShaft(skew);
         CHECK(Mt6701::ReadSample(hal, EncoderRole::Gear1, sample) == 0);
-        angles.Gear1 = sample.Angle;
+        angles[EncoderRole::Gear1] = sample.Angle;
         Mt6701SlaveSim::AdvanceShaft(skew);
         CHECK(Mt6701::ReadSample(hal, EncoderRole::Gear2, sample) == 0);
-        angles.Gear2 = sample.Angle;
+        angles[EncoderRole::Gear2] = sample.Angle;
         Mt6701SlaveSim::AdvanceShaft(skew);
         CHECK(Mt6701::ReadSample(hal, EncoderRole::Gear3, sample) == 0);
-        angles.Gear3 = sample.Angle;
+        angles[EncoderRole::Gear3] = sample.Angle;
 
         GearDecoder decoder;
         GearPosition position = decoder.Decode(angles);
         std::printf("  shaft %u.%05u -> decoded %u turns (valid %d)\n",
-                    start / 16384u, start % 16384u, position.Turns,
+                    start / Mt6701::CountsPerTurn,
+                    start % Mt6701::CountsPerTurn, position.Turns,
                     position.IsValid ? 1 : 0);
         CHECK(position.IsValid);
-        CHECK(position.Turns == start / 16384u);
-        CHECK(position.Angle == start % 16384u);
+        CHECK(position.Turns == start / Mt6701::CountsPerTurn);
+        CHECK(position.Angle == start % Mt6701::CountsPerTurn);
     }
 }
 
@@ -335,7 +334,7 @@ static void TestI2cPosition()
         DIAG_OK};
     CHECK(std::memcmp(bytes, expectedExtreme, sizeof(bytes)) == 0);
     /* the Sun's gear angle is the low 14 bits of the position count */
-    CHECK((0x07413FFFu % 16384u) == 0x3FFFu);
+    CHECK((0x07413FFFu % Mt6701::CountsPerTurn) == 0x3FFFu);
 
     /* ...which is exactly the exported full-scale value: the extreme
      * sample and the max register are the same number by construction,
@@ -372,12 +371,12 @@ static void TestI2cPosition()
      * frameFails -- both stamped with this sample's seq.  The gear angles
      * still export the sample's readings (a failing wheel holds its
      * previous value, see TestGearAngles) */
-    const PositionRegister::ReadResult sunGear3Failed[PositionRegister::WheelCount] =
+    const PositionRegister::ReadResults sunGear3Failed = {
         {{PositionRegister::CauseMagnetic, 0x08u}, /* Sun: track loss */
          {PositionRegister::CauseOk, 0u},
          {PositionRegister::CauseOk, 0u},
          {PositionRegister::CauseNoFrame,
-          PositionRegister::MgStatusUnknown}}; /* Gear3: no CRC-valid frame */
+          PositionRegister::MgStatusUnknown}}}; /* Gear3: no CRC-valid frame */
     position.IsValid = true;
     position.Turns = 1234u;
     position.Angle = 0x1234u;
@@ -486,7 +485,7 @@ static void TestI2cPosition()
 static void TestAppSampleLoop()
 {
     std::printf("sample loop: health and freshness through AppProcessSample\n");
-    const uint32_t inputCounts = 4000u * 16384u + 333u;
+    const uint32_t inputCounts = 4000u * Mt6701::CountsPerTurn + 333u;
     Mt6701SlaveSim::SetShaftPosition(inputCounts);
 
     positionRegister.Init();
@@ -582,7 +581,7 @@ static void TestMovingShaftLoop()
 {
     std::printf("sample loop publishes a moving shaft's position\n");
     positionRegister.Init();
-    const uint32_t start = 4000u * 16384u + 1000u;
+    const uint32_t start = 4000u * Mt6701::CountsPerTurn + 1000u;
     const uint32_t rate = 1000u; /* counts per 1 kHz sample */
     uint32_t shaft = start;
     uint8_t bytes[PositionRegister::RegisterCount];
@@ -650,11 +649,11 @@ static void TestEncoderDiagnostics()
 
     /* sample 1: Sun fails on the chip's magnetic status (field too strong,
        mg 1) -- statusFails counts it and lastFailSeq stamps this sample */
-    const PositionRegister::ReadResult sunMagnetic[PositionRegister::WheelCount] =
+    const PositionRegister::ReadResults sunMagnetic = {
         {{PositionRegister::CauseMagnetic, 0x01u},
          {PositionRegister::CauseOk, 0u},
          {PositionRegister::CauseOk, 0u},
-         {PositionRegister::CauseOk, 0u}};
+         {PositionRegister::CauseOk, 0u}}};
     positionRegister.Update(position, MakeAngles(0u, 0u, 0u, 0u), sunMagnetic);
     seq++;
     positionRegister.Select(PositionRegister::RegisterDiagnostics);
@@ -666,11 +665,11 @@ static void TestEncoderDiagnostics()
 
     /* sample 2: the Sun switches to a dead frame (mg unknown); frameFails
        and statusFails now hold one cause each for that wheel */
-    const PositionRegister::ReadResult sunNoFrame[PositionRegister::WheelCount] =
+    const PositionRegister::ReadResults sunNoFrame = {
         {{PositionRegister::CauseNoFrame, PositionRegister::MgStatusUnknown},
          {PositionRegister::CauseOk, 0u},
          {PositionRegister::CauseOk, 0u},
-         {PositionRegister::CauseOk, 0u}};
+         {PositionRegister::CauseOk, 0u}}};
     positionRegister.Update(position, MakeAngles(0u, 0u, 0u, 0u), sunNoFrame);
     seq++;
     positionRegister.Select(PositionRegister::RegisterDiagnostics);
@@ -695,14 +694,14 @@ static void TestEncoderDiagnostics()
     CHECK(std::memcmp(bytes, expectedRecovered,
                       sizeof(expectedRecovered)) == 0);
 
-    /* saturation: Gear1 dies with no valid frame on70,000 consecutive
+    /* saturation: Gear1 dies with no valid frame on 70,000 consecutive
        samples (past the uint16 ceiling); the counter must pin at 0xFFFF
        instead of wrapping back to a small number */
-    const PositionRegister::ReadResult gear1NoFrame[PositionRegister::WheelCount] =
+    const PositionRegister::ReadResults gear1NoFrame = {
         {{PositionRegister::CauseOk, 0u},
          {PositionRegister::CauseNoFrame, PositionRegister::MgStatusUnknown},
          {PositionRegister::CauseOk, 0u},
-         {PositionRegister::CauseOk, 0u}};
+         {PositionRegister::CauseOk, 0u}}};
     for (unsigned sample = 0u; sample < 70000u; sample++)
     {
         positionRegister.Update(position, MakeAngles(0u, 0u, 0u, 0u),
@@ -740,7 +739,7 @@ static void TestEncoderDiagnostics()
 static void TestGearAngles()
 {
     std::printf("gear angles through AppProcessSample\n");
-    const uint32_t inputCounts = 4000u * 16384u + 333u;
+    const uint32_t inputCounts = 4000u * Mt6701::CountsPerTurn + 333u;
     Mt6701SlaveSim::SetShaftPosition(inputCounts);
 
     positionRegister.Init();
@@ -757,7 +756,7 @@ static void TestGearAngles()
     positionRegister.Read(bytes);
     CHECK((((uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8u) |
             ((uint32_t)bytes[2] << 16u) | ((uint32_t)bytes[3] << 24u)) %
-           16384u) == 333u);
+           Mt6701::CountsPerTurn) == 333u);
 
     /* a chip that moves on: its register follows (Gear2 at 14,125 here)
        while the decoded position stays put -- the wheel is well inside its

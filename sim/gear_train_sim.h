@@ -3,22 +3,25 @@
  * @brief Mechanical plant for the PC simulation: one input-shaft position
  *        drives all four MT6701 wheels through the gear train.
  *
- * Header-only so the chip simulator and the standalone decoder test share
- * one model of the hardware.  The model is written from the mechanics, not
- * from the decoder: a driven wheel turns InputTeeth/teeth revolutions per
- * input revolution, and its chip reports that wheel's absolute angle.
+ * Header-only so the chip simulator, the integration harness and the
+ * standalone decoder test share one model of the hardware.  The model is
+ * written from the mechanics, not from the decoder: a driven wheel turns
+ * InputTeeth/teeth revolutions per input revolution, and its chip reports
+ * that wheel's absolute angle.
  */
 #ifndef SIM_GEAR_TRAIN_SIM_H
 #define SIM_GEAR_TRAIN_SIM_H
 
+#include <cstddef>
 #include <cstdint>
 
-#include "gear_config.h" /* GearConfig */
+#include "gear_config.h" /* EncoderRole, GearAngles, GearConfig */
+#include "mt6701.h"      /* Mt6701::CountsPerTurn */
 
 namespace GearTrainSim
 {
 /** MT6701 counts per wheel revolution. */
-constexpr uint32_t CountsPerTurn = 1u << 14u;
+constexpr uint32_t CountsPerTurn = Mt6701::CountsPerTurn;
 
 /** One full cycle of the sensor readings: TurnRange input turns, the LCM of
  *  the driven tooth counts.  Wrapping here keeps the model's integer
@@ -46,6 +49,22 @@ inline uint16_t WheelAngle(uint32_t inputCounts, uint16_t teeth)
     uint32_t wheelCounts =
         (GearConfig::InputTeeth * inputCounts) % (teeth * CountsPerTurn);
     return static_cast<uint16_t>((wheelCounts + teeth / 2u) / teeth);
+}
+
+/** All four wheel angles at one input position, indexed by EncoderRole.
+ *  inputCounts is wrapped into one sensor cycle first. */
+inline GearAngles AnglesAt(uint32_t inputCounts)
+{
+    inputCounts = WrapShaftPosition(inputCounts);
+
+    GearAngles angles = {};
+    angles[EncoderRole::Sun] = SunAngle(inputCounts);
+    for (size_t i = 0u; i < GearConfig::DrivenCount; i++)
+    {
+        angles[GearConfig::DrivenRole(i)] =
+            WheelAngle(inputCounts, GearConfig::DrivenTeethCounts[i]);
+    }
+    return angles;
 }
 } // namespace GearTrainSim
 

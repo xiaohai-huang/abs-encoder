@@ -1,6 +1,7 @@
 /**
  * @file mt6701.cpp
- * @brief MT6701 SSI frame exchange and validation (platform independent).
+ * @brief MT6701 SSI frame exchange, encoding and validation (platform
+ *        independent).
  */
 #include "mt6701.h"
 
@@ -29,7 +30,22 @@ uint8_t Mt6701::ComputeCrc6(const uint8_t frame[BytesInFrame])
                       BitsInByte - CrcFieldBits);
 }
 
-int Mt6701::ReadFrame(Hal& hal, EncoderRole encoder, uint8_t frame[BytesInFrame])
+uint32_t Mt6701::EncodeFrame(uint16_t angle, uint8_t status)
+{
+    const uint32_t payload =
+        (static_cast<uint32_t>(angle) & AngleFieldMask) << AngleFieldShift;
+    const uint32_t withStatus =
+        payload | ((static_cast<uint32_t>(status) & RawStatusMask)
+                   << StatusFieldShift);
+    const uint8_t  frame[BytesInFrame] = {
+        static_cast<uint8_t>(withStatus >> (2 * BitsInByte)),
+        static_cast<uint8_t>(withStatus >> BitsInByte),
+        static_cast<uint8_t>(withStatus)};
+    return withStatus | ComputeCrc6(frame);
+}
+
+void Mt6701::ReadFrame(Hal& hal, EncoderRole encoder,
+                       uint8_t frame[BytesInFrame])
 {
     /* SSI is unidirectional: MOSI is don't-care while the chip shifts out. */
     hal.SelectChip(encoder, true); /* assert (pull low): active-low chip select */
@@ -38,7 +54,6 @@ int Mt6701::ReadFrame(Hal& hal, EncoderRole encoder, uint8_t frame[BytesInFrame]
         frame[byteIndex] = hal.SpiTransfer(encoder, 0u);
     }
     hal.SelectChip(encoder, false);
-    return 0;
 }
 
 int Mt6701::ReadSample(Hal& hal, EncoderRole encoder, Mt6701Sample& sample)

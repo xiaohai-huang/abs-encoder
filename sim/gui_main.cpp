@@ -39,6 +39,7 @@ typedef int SocketHandle;
 #include "i2c_pos.h"
 #include "mt6701.h"
 #include "mt6701_slave_sim.h"
+#include "sim_util.h"
 
 /* Defined at the end of the file; declared here so the request handler can
  * serve it. */
@@ -46,9 +47,7 @@ extern const char* const _page;
 
 namespace
 {
-const EncoderRole Roles[] = {EncoderRole::Sun, EncoderRole::Gear1,
-                             EncoderRole::Gear2, EncoderRole::Gear3};
-const char* const RoleKeys[] = {"sun", "g1", "g2", "g3"};
+constexpr uint8_t RoleCount = static_cast<uint8_t>(EncoderRole::RoleCount);
 
 struct FaultState
 {
@@ -58,35 +57,7 @@ struct FaultState
     uint8_t Field;
 };
 
-FaultState _faults[PositionRegister::WheelCount] = {};
-
-uint16_t Le16(const uint8_t* bytes, unsigned index)
-{
-    return static_cast<uint16_t>(bytes[index] |
-                                 (static_cast<uint16_t>(bytes[index + 1u])
-                                  << 8u));
-}
-
-uint32_t Le32(const uint8_t* bytes, unsigned index)
-{
-    return static_cast<uint32_t>(bytes[index]) |
-           (static_cast<uint32_t>(bytes[index + 1u]) << 8u) |
-           (static_cast<uint32_t>(bytes[index + 2u]) << 16u) |
-           (static_cast<uint32_t>(bytes[index + 3u]) << 24u);
-}
-
-bool ParseRole(const char* text, unsigned& index)
-{
-    for (unsigned i = 0u; i < PositionRegister::WheelCount; i++)
-    {
-        if (std::strcmp(text, RoleKeys[i]) == 0)
-        {
-            index = i;
-            return true;
-        }
-    }
-    return false;
-}
+RoleArray<FaultState> _faults = {};
 
 const char* ParamValue(const char* query, const char* name)
 {
@@ -140,20 +111,21 @@ void ParamText(const char* query, const char* name, char* out, size_t size)
 
 void ClearFaults()
 {
-    for (unsigned i = 0u; i < PositionRegister::WheelCount; i++)
+    for (uint8_t index = 0u; index < RoleCount; index++)
     {
-        _faults[i] = FaultState();
-        Mt6701SlaveSim::SetTrackLoss(Roles[i], false);
-        Mt6701SlaveSim::SetCrcBroken(Roles[i], false);
-        Mt6701SlaveSim::SetStuck(Roles[i], false);
-        Mt6701SlaveSim::SetFieldStatus(Roles[i], 0u);
+        const EncoderRole role = static_cast<EncoderRole>(index);
+        _faults[role] = FaultState();
+        Mt6701SlaveSim::SetTrackLoss(role, false);
+        Mt6701SlaveSim::SetCrcBroken(role, false);
+        Mt6701SlaveSim::SetStuck(role, false);
+        Mt6701SlaveSim::SetFieldStatus(role, 0u);
     }
 }
 
 void ApplyFault(const char* roleText, const char* kind, long value)
 {
-    unsigned index = 0u;
-    if (!ParseRole(roleText, index))
+    EncoderRole role;
+    if (!ParseRole(roleText, role))
     {
         return;
     }
@@ -161,23 +133,24 @@ void ApplyFault(const char* roleText, const char* kind, long value)
     const bool enabled = value != 0;
     if (std::strcmp(kind, "track") == 0)
     {
-        _faults[index].Track = enabled;
-        Mt6701SlaveSim::SetTrackLoss(Roles[index], enabled);
+        _faults[role].Track = enabled;
+        Mt6701SlaveSim::SetTrackLoss(role, enabled);
     }
     else if (std::strcmp(kind, "crc") == 0)
     {
-        _faults[index].Crc = enabled;
-        Mt6701SlaveSim::SetCrcBroken(Roles[index], enabled);
+        _faults[role].Crc = enabled;
+        Mt6701SlaveSim::SetCrcBroken(role, enabled);
     }
     else if (std::strcmp(kind, "stuck") == 0)
     {
-        _faults[index].Stuck = enabled;
-        Mt6701SlaveSim::SetStuck(Roles[index], enabled);
+        _faults[role].Stuck = enabled;
+        Mt6701SlaveSim::SetStuck(role, enabled);
     }
     else if (std::strcmp(kind, "field") == 0)
     {
-        _faults[index].Field = static_cast<uint8_t>(value & 0x03L);
-        Mt6701SlaveSim::SetFieldStatus(Roles[index], _faults[index].Field);
+        _faults[role].Field = static_cast<uint8_t>(
+            value & static_cast<long>(Mt6701::StatusFieldMask));
+        Mt6701SlaveSim::SetFieldStatus(role, _faults[role].Field);
     }
 }
 
@@ -187,16 +160,12 @@ std::string JsonState()
     positionRegister.Select(0u);
     positionRegister.Read(bytes);
 
-    const uint32_t shaft = Mt6701SlaveSim::ShaftPosition();
-    const uint16_t wheelAngles[PositionRegister::WheelCount] = {
-        GearTrainSim::SunAngle(shaft),
-        GearTrainSim::WheelAngle(shaft, GearConfig::DrivenTeethCounts[0]),
-        GearTrainSim::WheelAngle(shaft, GearConfig::DrivenTeethCounts[1]),
-        GearTrainSim::WheelAngle(shaft, GearConfig::DrivenTeethCounts[2])};
-    const uint32_t count = Le32(bytes, 0u);
-    const uint8_t  status = bytes[PositionRegister::RegisterStatus];
-    const unsigned counter =
-        Le16(bytes, PositionRegister::RegisterStatus + 1u);
+    const uint32_t   shaft = Mt6701SlaveSim::ShaftPosition();
+    const GearAngles wheelAngles = GearTrainSim::AnglesAt(shaft);
+    const uint32_t   count = ReadLe32(bytes, 0u);
+    const uint8_t    status = bytes[PositionRegister::RegisterStatus];
+    const unsigned   counter =
+        ReadLe16(bytes, PositionRegister::RegisterStatus + 1u);
 
     char        buffer[512];
     std::string json;
@@ -204,42 +173,52 @@ std::string JsonState()
 
     std::snprintf(buffer, sizeof buffer,
                   "{\"config\":{\"inputTeeth\":%u,\"turnRange\":%u,"
-                  "\"teeth\":[%u,%u,%u]},",
+                  "\"countsPerTurn\":%u,\"roles\":[",
                   static_cast<unsigned>(GearConfig::InputTeeth),
                   static_cast<unsigned>(GearConfig::TurnRange),
-                  static_cast<unsigned>(GearConfig::DrivenTeethCounts[0]),
-                  static_cast<unsigned>(GearConfig::DrivenTeethCounts[1]),
-                  static_cast<unsigned>(GearConfig::DrivenTeethCounts[2]));
+                  static_cast<unsigned>(Mt6701::CountsPerTurn));
     json += buffer;
+    for (uint8_t index = 0u; index < RoleCount; index++)
+    {
+        const EncoderRole role = static_cast<EncoderRole>(index);
+        std::snprintf(buffer, sizeof buffer,
+                      "%s{\"name\":\"%s\",\"key\":\"%s\",\"teeth\":%u}",
+                      index == 0u ? "" : ",", RoleName(role), RoleKey(role),
+                      static_cast<unsigned>(GearConfig::TeethForRole(role)));
+        json += buffer;
+    }
+    json += "]},";
 
     std::snprintf(buffer, sizeof buffer,
                   "\"shaft\":{\"count\":%u,\"turns\":%u,\"angle\":%u},",
                   static_cast<unsigned>(shaft),
-                  static_cast<unsigned>(shaft / 16384u),
-                  static_cast<unsigned>(shaft % 16384u));
+                  static_cast<unsigned>(shaft / Mt6701::CountsPerTurn),
+                  static_cast<unsigned>(shaft % Mt6701::CountsPerTurn));
     json += buffer;
 
     json += "\"wheels\":[";
-    for (unsigned i = 0u; i < PositionRegister::WheelCount; i++)
+    for (uint8_t index = 0u; index < RoleCount; index++)
     {
+        const EncoderRole role = static_cast<EncoderRole>(index);
         std::snprintf(buffer, sizeof buffer, "%s{\"angle\":%u}",
-                      i == 0u ? "" : ",",
-                      static_cast<unsigned>(wheelAngles[i]));
+                      index == 0u ? "" : ",",
+                      static_cast<unsigned>(wheelAngles[role]));
         json += buffer;
     }
     json += "],";
 
     json += "\"chips\":[";
-    for (unsigned i = 0u; i < PositionRegister::WheelCount; i++)
+    for (uint8_t index = 0u; index < RoleCount; index++)
     {
+        const EncoderRole role = static_cast<EncoderRole>(index);
         const unsigned angleRegister =
-            PositionRegister::GearAngleRegister(Roles[i]);
+            PositionRegister::GearAngleRegister(role);
         const unsigned diagRegister =
-            PositionRegister::DiagnosticsRegister(Roles[i]);
+            PositionRegister::DiagnosticsRegister(role);
         std::snprintf(buffer, sizeof buffer,
                       "%s{\"angle\":%u,\"cause\":%u}",
-                      i == 0u ? "" : ",",
-                      static_cast<unsigned>(Le16(bytes, angleRegister)),
+                      index == 0u ? "" : ",",
+                      static_cast<unsigned>(ReadLe16(bytes, angleRegister)),
                       static_cast<unsigned>(bytes[diagRegister]));
         json += buffer;
     }
@@ -249,8 +228,8 @@ std::string JsonState()
                   "\"position\":{\"count\":%u,\"turns\":%u,\"angle\":%u,"
                   "\"status\":%u,\"valid\":%s},",
                   static_cast<unsigned>(count),
-                  static_cast<unsigned>(count / 16384u),
-                  static_cast<unsigned>(count % 16384u),
+                  static_cast<unsigned>(count / Mt6701::CountsPerTurn),
+                  static_cast<unsigned>(count % Mt6701::CountsPerTurn),
                   static_cast<unsigned>(status),
                   (status & PositionRegister::StatusValid) != 0u ? "true"
                                                                  : "false");
@@ -261,34 +240,36 @@ std::string JsonState()
     json += buffer;
 
     json += "\"diag\":[";
-    for (unsigned i = 0u; i < PositionRegister::WheelCount; i++)
+    for (uint8_t index = 0u; index < RoleCount; index++)
     {
+        const EncoderRole role = static_cast<EncoderRole>(index);
         const unsigned diagRegister =
-            PositionRegister::DiagnosticsRegister(Roles[i]);
+            PositionRegister::DiagnosticsRegister(role);
         std::snprintf(
             buffer, sizeof buffer,
             "%s{\"cause\":%u,\"mg\":%u,\"frameFails\":%u,\"statusFails\":%u,"
             "\"lastFailSeq\":%u}",
-            i == 0u ? "" : ",",
+            index == 0u ? "" : ",",
             static_cast<unsigned>(bytes[diagRegister]),
             static_cast<unsigned>(bytes[diagRegister + 1u]),
-            static_cast<unsigned>(Le16(bytes, diagRegister + 2u)),
-            static_cast<unsigned>(Le16(bytes, diagRegister + 4u)),
-            static_cast<unsigned>(Le16(bytes, diagRegister + 6u)));
+            static_cast<unsigned>(ReadLe16(bytes, diagRegister + 2u)),
+            static_cast<unsigned>(ReadLe16(bytes, diagRegister + 4u)),
+            static_cast<unsigned>(ReadLe16(bytes, diagRegister + 6u)));
         json += buffer;
     }
     json += "],";
 
     json += "\"faults\":[";
-    for (unsigned i = 0u; i < PositionRegister::WheelCount; i++)
+    for (uint8_t index = 0u; index < RoleCount; index++)
     {
+        const EncoderRole role = static_cast<EncoderRole>(index);
+        const FaultState& fault = _faults[role];
         std::snprintf(buffer, sizeof buffer,
                       "%s{\"track\":%s,\"crc\":%s,\"stuck\":%s,\"field\":%u}",
-                      i == 0u ? "" : ",",
-                      _faults[i].Track ? "true" : "false",
-                      _faults[i].Crc ? "true" : "false",
-                      _faults[i].Stuck ? "true" : "false",
-                      static_cast<unsigned>(_faults[i].Field));
+                      index == 0u ? "" : ",", fault.Track ? "true" : "false",
+                      fault.Crc ? "true" : "false",
+                      fault.Stuck ? "true" : "false",
+                      static_cast<unsigned>(fault.Field));
         json += buffer;
     }
     json += "]}";
@@ -338,9 +319,9 @@ bool HandleApi(const char* path, const char* query, std::string& body)
             sun = 0L;
         }
         turns %= static_cast<long>(GearConfig::TurnRange);
-        sun %= 16384L;
+        sun %= static_cast<long>(Mt6701::CountsPerTurn);
         Mt6701SlaveSim::SetShaftPosition(
-            static_cast<uint32_t>(turns) * 16384u +
+            static_cast<uint32_t>(turns) * Mt6701::CountsPerTurn +
             static_cast<uint32_t>(sun));
         AppProcessSample();
         body = JsonState();
@@ -541,8 +522,6 @@ td.num { text-align: right; }
 </main>
 <script>
 "use strict";
-const NAMES = ["Sun", "Gear1", "Gear2", "Gear3"];
-const KEYS = ["sun", "g1", "g2", "g3"];
 const COLORS = ["#e5c07b", "#56b6c2", "#98c379", "#c678dd"];
 
 let state = null;
@@ -556,7 +535,8 @@ const canvas = document.getElementById("gears");
 const ctx = canvas.getContext("2d");
 
 function positionText(turns, angle) {
-  return turns + "t + " + String(angle).padStart(5, "0") + "/16384";
+  return turns + "t + " + String(angle).padStart(5, "0") + "/" +
+         state.config.countsPerTurn;
 }
 
 function setConnected(ok) {
@@ -581,7 +561,9 @@ function applyState(next) {
   state = next;
   document.getElementById("shaftText").textContent =
     positionText(next.shaft.turns, next.shaft.angle);
-  document.getElementById("angle").value = next.shaft.angle;
+  const angleSlider = document.getElementById("angle");
+  angleSlider.max = next.config.countsPerTurn - 1;
+  angleSlider.value = next.shaft.angle;
   document.getElementById("decodedText").textContent =
     positionText(next.position.turns, next.position.angle);
   const valid = document.getElementById("validText");
@@ -591,7 +573,8 @@ function applyState(next) {
     "0x" + next.position.status.toString(16).padStart(2, "0");
   document.getElementById("counterText").textContent = String(next.counter);
 
-  if (document.getElementById("chipRows").children.length !== 4) {
+  if (document.getElementById("chipRows").children.length !==
+      next.config.roles.length) {
     buildTables(next);
   }
   updateTables(next);
@@ -599,20 +582,21 @@ function applyState(next) {
 }
 
 function buildTables(next) {
-  const teeth = [next.config.inputTeeth].concat(next.config.teeth);
+  const roles = next.config.roles;
   const chipRows = document.getElementById("chipRows");
   const faultRows = document.getElementById("faultRows");
   chipRows.innerHTML = "";
   faultRows.innerHTML = "";
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < roles.length; i++) {
     chipRows.insertAdjacentHTML(
       "beforeend",
-      "<tr><td>" + NAMES[i] + ' <span class="badge">' + teeth[i] + "t</span></td>" +
+      "<tr><td>" + roles[i].name + ' <span class="badge">' +
+      roles[i].teeth + "t</span></td>" +
       '<td class="num" id="chipAngle' + i + '">&mdash;</td>' +
       '<td id="chipHealth' + i + '">&mdash;</td></tr>');
     faultRows.insertAdjacentHTML(
       "beforeend",
-      "<tr><td>" + NAMES[i] + "</td>" +
+      "<tr><td>" + roles[i].name + "</td>" +
       '<td><button data-i="' + i + '" data-kind="track">track</button></td>' +
       '<td><button data-i="' + i + '" data-kind="crc">crc</button></td>' +
       '<td><button data-i="' + i + '" data-kind="stuck">stuck</button></td></tr>');
@@ -623,7 +607,8 @@ function buildTables(next) {
     const index = Number(button.dataset.i);
     const kind = button.dataset.kind;
     const on = state.faults[index][kind] ? 0 : 1;
-    request("/api/fault?role=" + KEYS[index] + "&kind=" + kind + "&value=" + on);
+    request("/api/fault?role=" + state.config.roles[index].key +
+            "&kind=" + kind + "&value=" + on);
   };
 }
 
@@ -703,7 +688,7 @@ function drawGear(x, y, radius, teeth, rotation, color, label, angle,
   const lx = x + Math.cos(labelAngle) * labelDistance;
   const ly = y + Math.sin(labelAngle) * labelDistance;
   ctx.fillText(label + " \u00b7 " + teeth + "t", lx, ly);
-  ctx.fillText(angle + "/16384", lx, ly + 16);
+  ctx.fillText(angle + "/" + state.config.countsPerTurn, lx, ly + 16);
 }
 
 function draw() {
@@ -721,25 +706,28 @@ function draw() {
   ctx.clearRect(0, 0, w, h);
   if (!state) return;
 
-  const teeth = [state.config.inputTeeth].concat(state.config.teeth);
+  const roles = state.config.roles;
+  const teeth = roles.map(function (role) { return role.teeth; });
   const maxTeeth = Math.max.apply(null, teeth);
   const unit = (Math.min(w, h) * 0.85) / (2 * (teeth[0] + 2 * maxTeeth));
   const cx = w / 2;
   const cy = h / 2;
   const placements = [0, -Math.PI / 2, Math.PI / 6, 5 * Math.PI / 6];
 
-  for (let i = 3; i >= 1; i--) {
+  for (let i = roles.length - 1; i >= 1; i--) {
     const distance = (teeth[0] + teeth[i]) * unit;
     const x = cx + Math.cos(placements[i]) * distance;
     const y = cy + Math.sin(placements[i]) * distance;
-    const rotation = -state.wheels[i].angle / 16384 * Math.PI * 2 +
+    const rotation = -state.wheels[i].angle / state.config.countsPerTurn *
+                         Math.PI * 2 +
                      meshOffset(placements[i], teeth[0], teeth[i]);
-    drawGear(x, y, teeth[i] * unit, teeth[i], rotation, COLORS[i],
-             NAMES[i], state.wheels[i].angle, placements[i]);
+    drawGear(x, y, teeth[i] * unit, teeth[i], rotation,
+             COLORS[i % COLORS.length], roles[i].name,
+             state.wheels[i].angle, placements[i]);
   }
   drawGear(cx, cy, teeth[0] * unit, teeth[0],
-           state.wheels[0].angle / 16384 * Math.PI * 2, COLORS[0],
-           NAMES[0], state.wheels[0].angle, Math.PI / 2);
+           state.wheels[0].angle / state.config.countsPerTurn * Math.PI * 2,
+           COLORS[0], roles[0].name, state.wheels[0].angle, Math.PI / 2);
 }
 
 function syncPlay() {
@@ -758,10 +746,12 @@ document.getElementById("angle").addEventListener("input", function (event) {
   syncPlay();
   request("/api/set?turns=" + state.shaft.turns + "&sun=" + event.target.value);
 });
-document.getElementById("minusTurn").addEventListener("click",
-  function () { request("/api/move?counts=-16384"); });
-document.getElementById("plusTurn").addEventListener("click",
-  function () { request("/api/move?counts=16384"); });
+document.getElementById("minusTurn").addEventListener("click", function () {
+  if (state) request("/api/move?counts=-" + state.config.countsPerTurn);
+});
+document.getElementById("plusTurn").addEventListener("click", function () {
+  if (state) request("/api/move?counts=" + state.config.countsPerTurn);
+});
 document.getElementById("play").addEventListener("click", function () {
   playing = !playing;
   syncPlay();

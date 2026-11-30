@@ -12,6 +12,7 @@
 #ifndef APP_GEAR_CONFIG_H
 #define APP_GEAR_CONFIG_H
 
+#include <cstddef>
 #include <cstdint>
 
 /**
@@ -31,7 +32,7 @@
  * CSN2..CSN4 are Gear1..Gear3.  Bus grouping: Sun + Gear1 on SPI1,
  * Gear2 + Gear3 on SPI2.
  */
-enum class EncoderRole
+enum class EncoderRole : uint8_t
 {
     Sun = 0,
     Gear1,
@@ -40,6 +41,25 @@ enum class EncoderRole
     RoleCount
 };
 
+/** One value per encoder role, indexed by EncoderRole. */
+template <typename T> struct RoleArray
+{
+    T Values[static_cast<size_t>(EncoderRole::RoleCount)];
+
+    T& operator[](EncoderRole role)
+    {
+        return Values[static_cast<size_t>(role)];
+    }
+
+    const T& operator[](EncoderRole role) const
+    {
+        return Values[static_cast<size_t>(role)];
+    }
+};
+
+/** One raw angle sample per role, in MT6701 counts (0..AngleMax). */
+using GearAngles = RoleArray<uint16_t>;
+
 /** Compile-time mechanical geometry; see the role table above. */
 namespace GearConfig
 {
@@ -47,16 +67,30 @@ namespace GearConfig
  *  (1:1). */
 constexpr uint16_t InputTeeth = 13u;
 
-/** Teeth of the driven gears; the Gear1..3 encoders read teeth 1..3. */
-constexpr uint16_t DrivenTeeth1 = 17u;
-constexpr uint16_t DrivenTeeth2 = 19u;
-constexpr uint16_t DrivenTeeth3 = 23u;
-constexpr uint16_t DrivenCount  = 3u;
+/** Driven tooth counts, indexed by driven-gear position (Gear1..Gear3).
+ *  They must stay pairwise coprime with each other and with InputTeeth;
+ *  GearDecoder validates that at construction. */
+constexpr uint16_t DrivenTeethCounts[] = {17u, 19u, 23u};
+constexpr size_t DrivenCount =
+    sizeof(DrivenTeethCounts) / sizeof(DrivenTeethCounts[0]);
 
-/** Driven tooth counts, indexed by driven-gear position (Gear1..Gear3);
- *  the CSN/bus wiring lives in the wiring table of hal_stm32.cpp. */
-constexpr uint16_t DrivenTeethCounts[DrivenCount] = {
-    DrivenTeeth1, DrivenTeeth2, DrivenTeeth3};
+static_assert(static_cast<size_t>(EncoderRole::RoleCount) == DrivenCount + 1u,
+              "Expected the Sun role plus one role per driven gear");
+
+/** Role of driven gear `drivenIndex` (0 -> Gear1, 1 -> Gear2, ...). */
+constexpr EncoderRole DrivenRole(size_t drivenIndex)
+{
+    return static_cast<EncoderRole>(static_cast<size_t>(EncoderRole::Gear1) +
+                                    drivenIndex);
+}
+
+/** Teeth on `role`; `role` must be one of the four wheel roles. */
+constexpr uint16_t TeethForRole(EncoderRole role)
+{
+    return (role == EncoderRole::Sun)
+               ? InputTeeth
+               : DrivenTeethCounts[static_cast<size_t>(role) - 1u];
+}
 
 /**
  * Width (bits) of the turn-count field.  Must hold TurnRange, the LCM of
@@ -67,7 +101,8 @@ constexpr uint16_t DrivenTeethCounts[DrivenCount] = {
 constexpr uint16_t TurnFieldBits = 13u;
 
 constexpr uint32_t TurnRange =
-    static_cast<uint32_t>(DrivenTeeth1) * DrivenTeeth2 * DrivenTeeth3;
+    static_cast<uint32_t>(DrivenTeethCounts[0]) * DrivenTeethCounts[1] *
+    DrivenTeethCounts[2];
 
 static_assert(TurnRange <= (1u << TurnFieldBits),
               "TurnRange does not fit the TurnFieldBits turn field");

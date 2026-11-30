@@ -2,23 +2,16 @@
  * @file i2c_pos.cpp
  * @brief I2C slave register map for the absolute position (see i2c_pos.h).
  *
- * The exported snapshot lives in one 32-bit word: the absolute position
- * count (turns * PositionRegister::CountsPerTurn + angle, little-endian
- * on the wire).  Around it sits one self-consistent status byte (bit0:
- * sample fresh and slew-accepted; bits 1..4: which encoder(s) failed the
- * last read) and a 16-bit sample counter (liveness for the host).  The
- * sample loop writes the snapshot with a single aligned store and the
- * transport copies it with a single aligned load at address-match time,
- * so a host read can never observe a torn position even though the
- * sample updates at 1 kHz.  After the constant full-scale count
- * (MaxPosition, register 0x07) the map carries each gear's own measured
- * angle (register 0x0B): the raw per-wheel readings next to the decoded
- * result, so a host can see what the four MT6701s actually report -- and
- * behind them, one 8-byte diagnostics block per wheel (register 0x13):
- * the cause of its last failed read, the raw chip status behind a
- * magnetic cause, saturating per-cause failure counters and the seq of
- * its last failure, so intermittent read failures can be diagnosed over
- * the same two wires.
+ * One Snapshot holds everything the map exports: the absolute position
+ * count (turns * PositionRegister::CountsPerTurn + angle, little-endian on
+ * the wire), the self-consistent status byte (bit0: sample fresh and
+ * slew-accepted; bits 1..4: which encoder(s) failed the last read), the
+ * 16-bit sample counter (liveness for the host), each gear's own measured
+ * angle and one 8-byte diagnostics block per wheel.  Update() fills the
+ * Snapshot in the sample loop; Read() copies it once at address-match
+ * time.  App entry excludes the I2C interrupt while publishing, so a host
+ * read can never observe a mix of two samples even though the map updates
+ * at 1 kHz.
  */
 #include "i2c_pos.h"
 
@@ -32,53 +25,36 @@ static uint16_t SaturatingIncrement(uint16_t value)
 }
 
 PositionRegister::PositionRegister()
-    : _position(0u)
-    , _status(0u)
-    , _sampleCounter(0u)
-    , _gearAngles{}
-    , _diagnostics{}
+    : _snapshot{}
     , _registerPointer(0u)
 {
 }
 
 void PositionRegister::Init()
 {
-    _position = 0u;
-    _status = 0u;
-    _sampleCounter = 0u;
-    for (uint8_t role = 0u; role < GearAngleCount; role++)
-    {
-        _gearAngles[role] = 0u;
-    }
-    for (uint8_t role = 0u; role < WheelCount; role++)
-    {
-        _diagnostics[role] = Diagnostics{0u, 0u, 0u, 0u, 0u};
-    }
+    _snapshot = Snapshot{};
     _registerPointer = 0u;
 }
 
 void PositionRegister::Update(const GearPosition& position,
                               const GearAngles& angles,
-                              const ReadResult (&results)[WheelCount])
+                              const ReadResults& results)
 {
+    Snapshot& snapshot = _snapshot;
+
     /* one aligned 32-bit store: a concurrent reader sees either the old or
        the new count, never a torn mix of turn and angle bytes */
-    _position = static_cast<uint32_t>(position.Turns) * CountsPerTurn +
-                position.Angle;
-    _sampleCounter++; /* liveness: +1 per sample, wraps (docs/i2c.md) */
-    const uint16_t seq = _sampleCounter; /* this sample's counter value */
+    snapshot.Position = static_cast<uint32_t>(position.Turns) * CountsPerTurn +
+                        position.Angle;
+    snapshot.Counter++; /* liveness: +1 per sample, wraps (docs/i2c.md) */
+    const uint16_t seq = snapshot.Counter; /* this sample's counter value */
 
     /* Each wheel's own angle, in EncoderRole order (Sun, Gear1..Gear3), so
        the raw readings sit next to the decoded position from the same
        sample. */
-    const uint16_t measuredAngles[] = {angles.Sun, angles.Gear1, angles.Gear2,
-                                       angles.Gear3};
-    static_assert(sizeof(measuredAngles) / sizeof(measuredAngles[0]) ==
-                      GearAngleCount,
-                  "one measured angle per gear register, in EncoderRole order");
-    for (uint8_t role = 0u; role < GearAngleCount; role++)
+    for (uint8_t index = 0u; index < WheelCount; index++)
     {
-        _gearAngles[role] = measuredAngles[role];
+        snapshot.GearAngles[index] = angles[static_cast<EncoderRole>(index)];
     }
 
     /* The status byte and the diagnostics block come out of the same per-
@@ -87,17 +63,18 @@ void PositionRegister::Update(const GearPosition& position,
        disagree.  A failure also bumps its cause's counter and stamps the
        seq of the sample it happened on. */
     uint8_t health = 0u;
-    for (uint8_t role = 0u; role < WheelCount; role++)
+    for (uint8_t index = 0u; index < WheelCount; index++)
     {
-        Diagnostics&      diag   = _diagnostics[role];
-        const ReadResult& result = results[role];
+        const EncoderRole  role = static_cast<EncoderRole>(index);
+        Diagnostics&       diag = snapshot.WheelDiagnostics[index];
+        const ReadResult&  result = results[role];
         diag.Cause    = result.Cause;
         diag.MgStatus = result.MgStatus;
         if (result.Cause == CauseOk)
         {
             continue;
         }
-        health |= HealthBit(static_cast<EncoderRole>(role));
+        health |= HealthBit(role);
         if (result.Cause == CauseMagnetic)
         {
             diag.StatusFails = SaturatingIncrement(diag.StatusFails);
@@ -112,7 +89,7 @@ void PositionRegister::Update(const GearPosition& position,
     /* one byte carries both verdicts, so they can never disagree:
        the valid bit only when every read succeeded and the slew guard
        accepted, plus one bit per failed encoder read (bits 1..4) */
-    _status = static_cast<uint8_t>(
+    snapshot.Status = static_cast<uint8_t>(
         health | ((position.IsValid && health == 0u) ? StatusValid : 0u));
 }
 
@@ -164,24 +141,12 @@ struct RegisterField
 
 void PositionRegister::Read(uint8_t (&destination)[RegisterCount])
 {
-    /* One capture per transaction: every byte below is served from these
-       locals, never from the live fields, so position is read as a single
-       32-bit load and its four bytes can never tear even though the sample
-       loop refreshes it at 1 kHz.  The gear angles are captured the same
-       way, so one frame describes one sample, never a mix of two. */
-    const uint32_t position = _position;
-    const uint8_t  status   = _status;
-    const uint16_t counter  = _sampleCounter;
-    uint16_t       gearAngles[GearAngleCount];
-    for (uint8_t role = 0u; role < GearAngleCount; role++)
-    {
-        gearAngles[role] = _gearAngles[role];
-    }
-    Diagnostics diagnostics[WheelCount];
-    for (uint8_t role = 0u; role < WheelCount; role++)
-    {
-        diagnostics[role] = _diagnostics[role];
-    }
+    /* One capture per transaction: every byte below is served from this
+       copy, never from the live snapshot, so position, status, counter,
+       gear angles and diagnostics all describe one sample.  Update() is
+       excluded by the caller's critical section, so the copy itself cannot
+       race a publish. */
+    const Snapshot snapshot = _snapshot;
 
     /* The window opens where the host's pointer says and always runs to the
        end of the map, because how many of these bytes the master will clock
@@ -197,9 +162,9 @@ void PositionRegister::Read(uint8_t (&destination)[RegisterCount])
        0x00..RegisterCount (static_assert in i2c_pos.h), so inside the
        window they serve exactly the bytes asked for. */
     const RegisterField fixedFields[] = {
-        {0x00u, 4u, position},
-        {RegisterStatus, 1u, status},
-        {RegisterCounter, 2u, counter},
+        {0x00u, 4u, snapshot.Position},
+        {RegisterStatus, 1u, snapshot.Status},
+        {RegisterCounter, 2u, snapshot.Counter},
         {RegisterMaxPosition, 4u, MaxPosition},
     };
     static constexpr uint8_t fixedFieldCount = static_cast<uint8_t>(
@@ -208,23 +173,24 @@ void PositionRegister::Read(uint8_t (&destination)[RegisterCount])
                                                             counters,
                                                             last-fail seq */
 
-    RegisterField fields[fixedFieldCount + GearAngleCount +
+    RegisterField fields[fixedFieldCount + WheelCount +
                          diagnosticsFieldCount * WheelCount];
     uint8_t       fieldCount = 0u;
     for (uint8_t field = 0u; field < fixedFieldCount; field++)
     {
         fields[fieldCount++] = fixedFields[field];
     }
-    for (uint8_t role = 0u; role < GearAngleCount; role++)
+    for (uint8_t index = 0u; index < WheelCount; index++)
     {
-        fields[fieldCount++] = {GearAngleRegister(static_cast<EncoderRole>(role)),
-                                BytesPerGearAngle, gearAngles[role]};
+        fields[fieldCount++] = {
+            GearAngleRegister(static_cast<EncoderRole>(index)),
+            BytesPerGearAngle, snapshot.GearAngles[index]};
     }
-    for (uint8_t role = 0u; role < WheelCount; role++)
+    for (uint8_t index = 0u; index < WheelCount; index++)
     {
-        const Diagnostics& diag = diagnostics[role];
+        const Diagnostics& diag = snapshot.WheelDiagnostics[index];
         const uint8_t reg =
-            DiagnosticsRegister(static_cast<EncoderRole>(role));
+            DiagnosticsRegister(static_cast<EncoderRole>(index));
         fields[fieldCount++] = {reg, 1u, diag.Cause};
         fields[fieldCount++] = {static_cast<uint8_t>(reg + 1u), 1u,
                                 diag.MgStatus};

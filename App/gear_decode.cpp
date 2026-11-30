@@ -31,17 +31,7 @@
 
 #include <cstddef>
 
-#include "mt6701.h" /* Mt6701::EncoderCount (static asserts) */
-
-/* ---------- Hardware constants ---------- */
-static constexpr uint16_t SensorBits     = 14u;                /* MT6701 resolution */
-static constexpr uint16_t SensorMaxCount = (1u << SensorBits); /* 16384 */
-
-static_assert(GearConfig::DrivenCount == Mt6701::EncoderCount - 1u,
-              "Expected one driven gear per auxiliary encoder");
-static_assert(static_cast<int>(EncoderRole::RoleCount) ==
-                  Mt6701::EncoderCount,
-              "Expected one role per encoder");
+#include "mt6701.h" /* Mt6701::CountsPerTurn */
 
 /* ---------- Math helpers ---------- */
 
@@ -114,28 +104,30 @@ static uint16_t ComputeSpotlight(uint16_t teeth)
  * driven gears have already travelled would be mistaken for whole turns (see
  * the file overview).
  *
- * The raw angle is scaled by `teeth` (1/SensorMaxCount tooth units); the sun
+ * The raw angle is scaled by `teeth` (1/CountsPerTurn tooth units); the sun
  * contributes InputTeeth * sunSensorCount of the same units, because one sun
  * turn advances every driven gear by InputTeeth teeth.
  */
 static uint16_t ComputeToothNumber(uint16_t rawSensorCount, uint16_t teeth,
                                    uint16_t sunSensorCount)
 {
+    const int32_t countsPerTurn =
+        static_cast<int32_t>(Mt6701::CountsPerTurn);
     int32_t toothOffset =
         static_cast<int32_t>(rawSensorCount) * teeth -
         static_cast<int32_t>(GearConfig::InputTeeth) * sunSensorCount;
 
     /* Round to the nearest tooth (half away from zero), then wrap into
      * [0, teeth): a reading at the top of the circle maps to tooth 0. */
-    int32_t halfSensorRange = SensorMaxCount / 2;
+    int32_t halfSensorRange = countsPerTurn / 2;
     int32_t toothNumber;
     if (toothOffset >= 0)
     {
-        toothNumber = (toothOffset + halfSensorRange) / SensorMaxCount;
+        toothNumber = (toothOffset + halfSensorRange) / countsPerTurn;
     }
     else
     {
-        toothNumber = -((-toothOffset + halfSensorRange) / SensorMaxCount);
+        toothNumber = -((-toothOffset + halfSensorRange) / countsPerTurn);
     }
 
     toothNumber %= teeth;
@@ -147,30 +139,31 @@ static uint16_t ComputeToothNumber(uint16_t rawSensorCount, uint16_t teeth,
 }
 
 /**
- * Convert three raw sensor readings into an absolute sun-gear turn count.
+ * Convert the four role-indexed sensor readings into an absolute sun-gear
+ * turn count.
  *
- * @param rawSensorCounts   Raw encoder counts (0..16383), ordered as
- *                          gear1, gear2, gear3.
- * @param spotlights        Precomputed CRT spotlights, same order.
+ * @param angles            Raw encoder counts by role (0..16383).
+ * @param spotlights        Precomputed CRT spotlights, indexed by
+ *                          driven-gear position.
  * @param inputTeethInverse inverse(InputTeeth) modulo TurnRange.
- * @param sunSensorCount    Raw sun angle (0..16383); its within-turn share
- *                          of the driven gears' motion is removed first.
  * @return Absolute turn count in [0, GearConfig::TurnRange).
  */
 static uint16_t ComputeAbsoluteTurns(
-    const uint16_t rawSensorCounts[GearConfig::DrivenCount],
+    const GearAngles& angles,
     const uint16_t spotlights[GearConfig::DrivenCount],
-    uint16_t inputTeethInverse, uint16_t sunSensorCount)
+    uint16_t inputTeethInverse)
 {
+    const uint16_t sunSensorCount = angles[EncoderRole::Sun];
+
     /* CRT: weight each tooth number by its gear's spotlight and add.  On
      * gear i's own clock the other spotlights are 0 and its own is 1, so
      * the sum reads tooth number i there -- all three clues at once. */
     uint32_t inputTeethPassed = 0u;
     for (size_t i = 0u; i < GearConfig::DrivenCount; i++)
     {
-        uint16_t toothNumber =
-            ComputeToothNumber(rawSensorCounts[i],
-                               GearConfig::DrivenTeethCounts[i],
+        const EncoderRole role = GearConfig::DrivenRole(i);
+        const uint16_t toothNumber =
+            ComputeToothNumber(angles[role], GearConfig::DrivenTeethCounts[i],
                                sunSensorCount);
         inputTeethPassed += static_cast<uint32_t>(toothNumber) * spotlights[i];
     }
@@ -246,21 +239,17 @@ GearPosition GearDecoder::Decode(const GearAngles& angles)
     GearPosition result;
     result.IsValid = false;
     result.Turns = 0u;
-    result.Angle = angles.Sun;
+    result.Angle = angles[EncoderRole::Sun];
 
     if (!_initialized)
     {
         return result;
     }
 
-    /* Map struct fields to ordered array matching DrivenTeethCounts[] */
-    const uint16_t rawSensorCounts[GearConfig::DrivenCount] = {
-        angles.Gear1, angles.Gear2, angles.Gear3};
-
     /* Decode the absolute turn count; the sun angle strips the driven gears'
      * within-turn motion before the CRT. */
-    uint16_t currentTurns = ComputeAbsoluteTurns(
-        rawSensorCounts, _spotlights, _inputTeethInverse, angles.Sun);
+    uint16_t currentTurns =
+        ComputeAbsoluteTurns(angles, _spotlights, _inputTeethInverse);
     result.Turns = currentTurns;
 
     /* Step 4: Slew guard — reject physically impossible jumps */
@@ -279,7 +268,8 @@ GearPosition GearDecoder::Decode(const GearAngles& angles)
 
         if (shortestDistance > GearConfig::MaxTurnsDelta)
         {
-            /* Implausible jump — likely a sensor misread. Keep last position. */
+            /* Implausible jump — likely a sensor misread. Tracking stays on
+             * the last accepted turn count; the caller sees IsValid false. */
             return result;
         }
     }

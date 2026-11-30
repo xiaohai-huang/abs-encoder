@@ -20,9 +20,10 @@ why its reads fail, how often, and when (below).
 - Pins: **PB6 (SCL), PB7 (SDA)**, open-drain alternate function.  The bus
   needs external pull-ups to 3.3 V (the STM32's weak internal pulls are not
   enabled).
-- The position snapshot updates every 1 ms (TIM2 sample clock).  Each
-  transaction copies one snapshot at address-match time, so a read can never
-  see bytes from two different samples.
+- The sample loop publishes one complete snapshot every 1 ms (TIM2 sample
+  clock) under a short interrupt-disabled critical section; each transaction
+  copies that snapshot at address-match time, so a read can never see bytes
+  from two different samples.
 
 ## Register map
 
@@ -173,7 +174,9 @@ rest of the map, one transaction is one sample, so cause/counters/seq of a
 - **Write** (1 byte): sets the register pointer (`0x00`..`0x32`; anything
   past the map clamps to it, reads then return 0x00).
 - **Read**: serves bytes starting at the register pointer and
-  auto-increments; once past 0x32 every byte reads 0x00 (no wrap).
+  auto-increments; once past 0x32 every byte reads 0x00 (no wrap).  The read
+  consumes the pointer (parks it past the map), so a later read without a
+  new pointer write returns zeros.
 
 Read the whole snapshot with a combined transaction:
 
@@ -192,8 +195,9 @@ wheel's diagnostics (32 = all four); 19 = position through the gear
 angles; 51 = the whole map.
 The full-scale count on its own is 4 bytes from pointer `0x07`, which is
 how a host reads it once at startup.
-Writing the pointer and reading it in two separate transactions works too.
-A master that stops early (e.g. reads 1 byte after selecting 0x00) is
+Writing the pointer and reading it in two separate transactions works too;
+the read consumes the pointer, so write it again before the next read.  A
+master that stops early (e.g. reads 1 byte after selecting 0x00) is
 harmless — the slave re-arms at the end of the transaction.
 
 A host that polls should read the 7-byte frame, and in a **single**
@@ -213,13 +217,13 @@ the same sample that raised the bit.
 
 ## Behaviour notes
 
-- Position bytes are always the latest sample.  The status valid bit
+- Position bytes are always the latest decode.  The status valid bit
   clears when the slew guard rejects a sample (misread gear, see
-  docs/architecture.md) or when any encoder read fails on that sample;
-  the position bytes keep the last exported count — a host can decide
-  whether to keep tracking on a stale reading.  Status bits 1..4 say
-  which encoder(s) failed.  The gear angles are that same latest sample's
-  four readings — including a rejected one, whose wheels a host can compare
+  docs/architecture.md) or when any encoder read fails on that sample; a
+  rejected sample still publishes its decoded count with `valid = 0`, so a
+  host can decide whether to use it.  Status bits 1..4 say which
+  encoder(s) failed.  The gear angles are that same latest sample's four
+  readings — including a rejected one, whose wheels a host can compare
   against the rejected count — but a wheel whose read failed keeps the
   previous angle in its register, since there is no fresh measurement to
   show.
@@ -228,10 +232,12 @@ the same sample that raised the bit.
   at least once per counter wrap (~65 s) can detect a stalled sample loop
   by watching it stop changing — the one thing that distinguishes "shaft
   at rest" from "sampling died".  A read that crosses a wrap simply sees
-  the new (lower) count; no transaction ever tears, because the whole map
-  is copied at address-match time.
+  the new (lower) count; no transaction ever tears, because the sample loop
+  publishes the whole map under a short critical section and the
+  transaction copies it once at address-match time.
 - Before the first sample the map reads all zeros (including `seq`, the
-  gear angles and the diagnostics counters) and `status.valid = 0`.
+  gear angles and the diagnostics counters) except the constant `max`
+  register, which always reads `MaxPosition`; `status.valid = 0`.
 - The address, once configured, survives CubeMX regeneration: the generated
   `i2c.c` keeps `OwnAddress1 = 0`; `hal_stm32.cpp` applies `PositionRegister::Address` at
   runtime during `hal.Init()`.
@@ -290,5 +296,6 @@ loss.
 
 ## Raising the speed to 400 kHz
 
-Set `I2C1.SpeedClock` to 400000 in CubeMX and regenerate (`Core/Src/i2c.c`
-is the only timing source).  The slave transport itself is speed-independent.
+Set the I2C1 clock speed to 400000 in CubeMX (`hi2c1.Init.ClockSpeed` in
+`Core/Src/i2c.c`) and regenerate; that file is the only timing source.  The
+slave transport itself is speed-independent.

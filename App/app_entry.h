@@ -25,7 +25,8 @@ int AppInit(void);
 /**
  * Take one sample from each of the four encoders (keeping the last valid
  * reading per role across failed reads) and publish the decoded position
- * to the I2C register map.  Call once per TIM2 sample tick.
+ * and read diagnostics to the I2C register map as one coherent snapshot.
+ * Call once per TIM2 sample tick.
  */
 void AppProcessSample(void);
 

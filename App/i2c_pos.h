@@ -7,16 +7,19 @@
  *
  * Pure logic (no HAL dependency, like gear_decode) - the transport lives
  * behind it: hal_stm32.cpp runs the STM32 slave (own address, listen-IT,
- * EV/ER callbacks), and the firmware sample loop pushes one snapshot per
- * sample via positionRegister.Update().  Wire protocol and register
- * table: docs/i2c.md.
+ * EV/ER callbacks).  The firmware sample loop publishes one complete
+ * Snapshot per sample via positionRegister.Update(), and the address-match
+ * ISR copies one Snapshot in Read().  The caller serializes publication
+ * against the ISR with hal.EnterCritical()/ExitCritical() (app_entry.cpp),
+ * so a host transaction never sees bytes from two different samples.
+ * Wire protocol and register table: docs/i2c.md.
  */
 #ifndef APP_I2C_POS_H
 #define APP_I2C_POS_H
 
 #include <cstdint>
 
-#include "mt6701.h" /* Mt6701::AngleMax */
+#include "mt6701.h" /* Mt6701::AngleMax, CountsPerTurn */
 #include "gear_config.h" /* EncoderRole, GearConfig::TurnRange */
 #include "gear_decode.h" /* GearPosition, GearAngles */
 
@@ -89,8 +92,6 @@ public:
     /** Wheels the map describes, one entry per EncoderRole. */
     static constexpr uint8_t WheelCount =
         static_cast<uint8_t>(EncoderRole::RoleCount);
-    /** Gear angles in the map: one per EncoderRole. */
-    static constexpr uint8_t GearAngleCount = WheelCount;
     /** One past the last byte of the map (the last diagnostics block is
      *  8 bytes). */
     static constexpr uint8_t RegisterCount =
@@ -120,7 +121,7 @@ public:
                       RegisterMaxPosition == RegisterCounter + 2u &&
                       RegisterGearAngle == RegisterMaxPosition + 4u &&
                       RegisterDiagnostics ==
-                          RegisterGearAngle + BytesPerGearAngle * GearAngleCount &&
+                          RegisterGearAngle + BytesPerGearAngle * WheelCount &&
                       RegisterCount ==
                           RegisterDiagnostics + BytesPerDiagnostics * WheelCount,
                   "register map must tile: pos 0x00..0x03, status 0x04, "
@@ -129,7 +130,7 @@ public:
 
     /** Fine-angle steps per whole turn (Mt6701::AngleMax + 1).  The
      *  combined count the map exports is turns * this + angle. */
-    static constexpr uint32_t CountsPerTurn = Mt6701::AngleMax + 1u;
+    static constexpr uint32_t CountsPerTurn = Mt6701::CountsPerTurn;
 
     /** Largest count the map can report: the whole turn range at full
      *  fine-angle resolution, i.e. TurnRange turns of 0 .. AngleMax
@@ -175,18 +176,21 @@ public:
                            * MgStatusUnknown */
     };
 
+    /** One ReadResult per wheel, indexed by EncoderRole. */
+    using ReadResults = RoleArray<ReadResult>;
+
     /** Start from an empty snapshot (all zeros, register pointer at 0). */
     PositionRegister();
 
-    /** Clear the snapshot and the register pointer (idempotent). */
+    /** Clear the snapshot and the register pointer (idempotent).  The
+     *  caller must hold the critical section while Read() can run. */
     void Init();
 
     /**
      * Refresh the exported snapshot from the latest sample.  Called once
-     * per sample from the sample loop.  The position is packed into a
-     * single 32-bit word before publishing, so a concurrent reader
-     * (address-match ISR) sees either the old or the new count, never a
-     * mix.
+     * per sample from the sample loop, with the I2C transport excluded via
+     * hal.EnterCritical()/ExitCritical() (app_entry.cpp): Read() then sees
+     * either the old snapshot or the new one, never a mix.
      * @param position  decoded position (Turns/Angle always exported)
      * @param angles    the four angle samples this position was decoded
      *                  from; the gear-angle registers export each wheel's
@@ -201,7 +205,7 @@ public:
      *                  detail can never disagree.
      */
     void Update(const GearPosition& position, const GearAngles& angles,
-                const ReadResult (&results)[WheelCount]);
+                const ReadResults& results);
 
     /** Set the register pointer (the byte a host writes before reading);
      *  values past the map clamp to it so reads stay zero-filled. */
@@ -211,8 +215,9 @@ public:
      * Compose the whole register map for the reader, starting at the
      * register pointer: destination[0] is the byte at the pointer, the map
      * bytes before it are skipped, and the tail past the map end reads
-     * 0x00.  Reads the packed snapshot a single time per call, so every
-     * byte of one call describes one sample.
+     * 0x00.  Copies one complete Snapshot first, so every byte of one call
+     * describes one sample; the caller (the I2C address-match ISR) is
+     * serialized against Update() by the critical section in app_entry.cpp.
      *
      * The width is the whole map because the host's read length is not
      * knowable here: the I2C shift register takes a prefix of what was
@@ -237,16 +242,20 @@ private:
         uint16_t LastFailSeq; /* counter value of the last failed sample */
     };
 
-    uint32_t _position;                 /* regs 0x00..0x03: position count --
-                                           one aligned word, so a concurrent
-                                           reader never sees a torn mix */
-    uint8_t  _status;                   /* reg 0x04: bit0 valid, 1..4 health */
-    uint16_t _sampleCounter;            /* regs 0x05..0x06: liveness, +1/sample */
-    uint16_t _gearAngles[GearAngleCount]; /* regs 0x0B..: measured angle per role */
-    Diagnostics _diagnostics[WheelCount]; /* regs 0x13..: per-wheel read causes,
-                                             counters and last-failure seq */
-    uint8_t  _registerPointer;          /* register pointer (host-writable),
-                                           clamped to RegisterCount */
+    /* The complete sample published to the I2C transport.  Update() fills
+     * one of these; Read() copies it once, so a transaction is one sample. */
+    struct Snapshot
+    {
+        uint32_t    Position;                        /* regs 0x00..0x03 */
+        uint8_t     Status;                          /* reg 0x04 */
+        uint16_t    Counter;                         /* regs 0x05..0x06 */
+        uint16_t    GearAngles[WheelCount];          /* regs 0x0B..0x12 */
+        Diagnostics WheelDiagnostics[WheelCount];    /* regs 0x13..0x32 */
+    };
+
+    Snapshot _snapshot;
+    uint8_t  _registerPointer; /* register pointer (host-writable),
+                                  clamped to RegisterCount */
 };
 
 /** The firmware's register map instance; the I2C callbacks in

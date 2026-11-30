@@ -43,9 +43,9 @@ static const EncoderWiring _encoderWiring[static_cast<size_t>(
 
 /* I2C1 slave transport for the position register map (docs/i2c.md): the
  * master's transactions are served byte-by-byte from these buffers; every
- * address-match event copies a fresh snapshot out of App/i2c_pos.cpp, so
- * a 1 kHz update in the sample loop can never tear a transaction in
- * flight. */
+ * address-match event copies the snapshot out of App/i2c_pos.cpp, and the
+ * sample loop publishes a new one under EnterCritical()/ExitCritical(), so
+ * the two cannot tear a transaction in flight. */
 static uint8_t _txBuffer[PositionRegister::RegisterCount];
 static uint8_t _rxByte;
 
@@ -59,8 +59,10 @@ static void StartI2cSlave()
         static_cast<uint16_t>(PositionRegister::Address << 1u);
     HAL_I2C_Init(&hi2c1);
 
-    /* The transport runs on the I2C1 EV/ER interrupts; TIM2 keeps preempt
-     * priority 0 so the 1 kHz sample tick always wins over byte traffic. */
+    /* The transport runs on the I2C1 EV/ER interrupts at a lower priority
+     * than the TIM2 tick; the sample loop publishes its snapshot under
+     * EnterCritical()/ExitCritical(), so byte traffic can never observe a
+     * partially updated map. */
     HAL_NVIC_SetPriority(I2C1_EV_IRQn, 1u, 0u);
     HAL_NVIC_EnableIRQ(I2C1_EV_IRQn);
     HAL_NVIC_SetPriority(I2C1_ER_IRQn, 1u, 0u);
@@ -78,6 +80,11 @@ public:
     void SelectChip(EncoderRole encoder, bool asserted) override;
     uint32_t GetMicroseconds() override;
     void DelayMicroseconds(uint32_t microseconds) override;
+    void EnterCritical() override;
+    void ExitCritical() override;
+
+private:
+    uint32_t _interruptMask = 0u;
 };
 
 void Stm32Hal::Init()
@@ -138,6 +145,19 @@ void Stm32Hal::DelayMicroseconds(uint32_t microseconds)
     while ((uint32_t)(GetMicroseconds() - startTime) < microseconds)
     {
     }
+}
+
+void Stm32Hal::EnterCritical()
+{
+    _interruptMask = __get_PRIMASK();
+    __disable_irq();
+}
+
+void Stm32Hal::ExitCritical()
+{
+    /* Make the snapshot stores visible before an ISR can read them. */
+    __DMB();
+    __set_PRIMASK(_interruptMask);
 }
 
 /* The I2C1 callback definitions keep their prototypes' C linkage: the HAL

@@ -2,7 +2,7 @@
  * @file mt6701_slave_sim.h
  * @brief Simulated MT6701 chips: byte-level SSI slaves that build the
  *        real 24-bit frame so the firmware protocol layer runs unchanged.
- *        One independent chip per encoder role (0..Mt6701::EncoderCount-1).
+ *        One independent chip per encoder role (0..EncoderRole::RoleCount-1).
  *
  * The chips can be driven two ways: mechanically, through the modelled
  * input shaft (SetShaftPosition/AdvanceShaft -- the gear train moves all
@@ -12,10 +12,11 @@
 #ifndef SIM_MT6701_SLAVE_SIM_H
 #define SIM_MT6701_SLAVE_SIM_H
 
+#include <cstddef>
 #include <cstdint>
 
 #include "gear_config.h" /* EncoderRole */
-#include "mt6701.h"      /* Mt6701::EncoderCount */
+#include "mt6701.h"      /* Mt6701::AngleMax, EncodeFrame */
 
 /** Simulated MT6701 SSI slaves; a facade over the chip bank and one
  *  modelled input shaft. */
@@ -68,7 +69,7 @@ private:
         int      ByteIndex; /* 0..2, -1 while CS is high */
     };
 
-    static SimulatedChip _chips[Mt6701::EncoderCount];
+    static SimulatedChip _chips[static_cast<size_t>(EncoderRole::RoleCount)];
     static uint32_t _shaftCounts; /* modelled input position */
 
     /* Rebuild the chip's 24-bit frame from its current state. */

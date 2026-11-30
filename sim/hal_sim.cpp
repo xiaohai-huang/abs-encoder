@@ -22,6 +22,8 @@ public:
     void SelectChip(EncoderRole encoder, bool asserted) override;
     uint32_t GetMicroseconds() override;
     void DelayMicroseconds(uint32_t microseconds) override;
+    void EnterCritical() override;
+    void ExitCritical() override;
 
 private:
 #ifdef _WIN32
@@ -77,6 +79,15 @@ void SimHal::DelayMicroseconds(uint32_t microseconds)
     while ((int32_t)(GetMicroseconds() - deadline) < 0)
     {
     }
+}
+
+void SimHal::EnterCritical()
+{
+    /* Single-threaded PC build: the I2C transport does not run concurrently. */
+}
+
+void SimHal::ExitCritical()
+{
 }
 
 static SimHal _simHal;

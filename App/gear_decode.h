@@ -14,24 +14,16 @@
  * position would jump more than GearConfig::MaxTurnsDelta from the
  * previous accepted one (misread gear, mixed-epoch sample) is rejected
  * and reported invalid.
+ *
+ * GearAngles (gear_config.h) holds one angle per EncoderRole, so the Sun
+ * and each driven gear are addressed by role and cannot be reordered.
  */
 #ifndef APP_GEAR_DECODE_H
 #define APP_GEAR_DECODE_H
 
 #include <cstdint>
 
-#include "gear_config.h" /* EncoderRole, GearConfig */
-
-/* One angle sample per role; fields are named after the wheels (see the
- * role table in gear_config.h), so the sun gear and each driven gear are
- * associated explicitly and cannot be reordered. */
-struct GearAngles
-{
-    uint16_t Sun;   /* Sun    -- input shaft, CSN1     */
-    uint16_t Gear1; /* Gear1  -- 17 teeth, CSN2        */
-    uint16_t Gear2; /* Gear2  -- 19 teeth, CSN3        */
-    uint16_t Gear3; /* Gear3  -- 23 teeth, CSN4        */
-};
+#include "gear_config.h" /* EncoderRole, GearConfig, GearAngles */
 
 struct GearPosition
 {
@@ -65,13 +57,13 @@ public:
      * The sun angle is part of the solve: the driven gears also move with
      * the within-turn angle, so it is removed from their readings before
      * the turn count is recovered.
-     * @param angles angle counts by role (.Sun, .Gear1..3).
+     * @param angles angle counts indexed by EncoderRole.
      * @return position; .IsValid is false when the decoded position would
      *         jump more than GearConfig::MaxTurnsDelta from the previous
      *         accepted sample.  On rejection .Turns still carries that
      *         decoded-but-rejected count (do not use it) and .Angle echoes
-     *         angles.Sun.  The first sample after construction/reset is
-     *         always accepted.
+     *         angles[EncoderRole::Sun].  The first sample after
+     *         construction/reset is always accepted.
      */
     GearPosition Decode(const GearAngles& angles);
 

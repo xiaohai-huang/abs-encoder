@@ -264,9 +264,9 @@ in `App/i2c_pos.h`; changing it is a one-line firmware edit, so decide the
 bus population before ordering.
 
 **SWD header**, 5-pin 2.54 mm (this is the only way to flash — no CLI
-flash script exists, cortex-debug + STLink only): `3V3 · SWDIO · GND ·
-SWCLK · NRST`.  Bring NRST even though SWD rarely needs it — it rescues
-boards that sleep or misbehave.
+flash script exists; EIDE's OpenOCD uploader or cortex-debug over ST-Link):
+`3V3 · SWDIO · GND · SWCLK · NRST`.  Bring NRST even though SWD rarely
+needs it — it rescues boards that sleep or misbehave.
 
 **BOOT0**: pull down 100 kΩ.  A 2-pin jumper to 3V3 selects the system
 bootloader as a last-resort recovery path — note the F103 ROM bootloader
@@ -344,7 +344,8 @@ The I2C register map is the board's built-in test bench
    `pos` must move monotonically (counts = turns·16384 + angle, never
    tearing at the seam) with `status = 0x01` and the four gear angles
    tracking smoothly; a deliberately fast flick should exercise the slew
-   guard (`status = 0x00` briefly, position held).  Power-cycle at random
+   guard (`status = 0x00` briefly, position bytes carrying the rejected
+   decode).  Power-cycle at random
    angles: `pos` returns to the same count — the whole point of the
    design.
 

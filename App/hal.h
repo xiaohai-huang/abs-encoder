@@ -2,11 +2,11 @@
  * @file hal.h
  * @brief Hardware abstraction interface (grblHAL-style).
  *
- * All application logic (Mt6701) depends only on this header and never
- * touches MCU registers or STM32 HAL headers.  The SPI byte exchange and
- * chip-select calls are indexed by encoder (0..Mt6701::EncoderCount-1);
- * the platform maps each encoder to a bus and a CS line.  Exactly one
- * backend is linked per build, providing the `hal` instance:
+ * The hardware-touching application logic (Mt6701) depends only on this
+ * header and never touches MCU registers or STM32 HAL headers.  The SPI
+ * byte exchange and chip-select calls are indexed by EncoderRole; the
+ * platform maps each role to a bus and a CS line.  Exactly one backend is
+ * linked per build, providing the `hal` instance:
  *   - Stm32Hal (hal_stm32.cpp) -- firmware (EIDE Debug/Release targets)
  *   - SimHal   (hal_sim.cpp)   -- PC test build (sim/Makefile)
  */
@@ -36,6 +36,15 @@ public:
 
     /** Busy-wait delay. */
     virtual void DelayMicroseconds(uint32_t microseconds) = 0;
+
+    /**
+     * Enter/leave a short critical section that excludes every interrupt
+     * touching shared state (the I2C transport reads the position
+     * register map from its ISR).  Calls are not nestable; the section
+     * must stay short (no SPI transfers inside it).
+     */
+    virtual void EnterCritical() = 0;
+    virtual void ExitCritical() = 0;
 };
 
 /** The backend instance; exactly one backend is linked per build. */

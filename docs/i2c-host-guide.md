@@ -19,7 +19,7 @@ spec and its numbers are normative.
   the **host** PCB, to the host's 3.3 V rail — the encoder board ships
   with its pull-up footprints unpopulated (`docs/pcb-design-guide.md` §6).
 
-## Register map (19 bytes + read diagnostics)
+## Register map (51 bytes)
 
 | reg        | name   | meaning                                                       |
 |------------|--------|---------------------------------------------------------------|
@@ -51,17 +51,17 @@ bits 1..4 name any encoder whose read failed — bit1 = Sun, bit2 = Gear1,
 bit3 = Gear2, bit4 = Gear3; `0x00` means all reads were clean but the
 slew guard rejected the decode.
 
-The last register is the **full-scale count**: the same value the extreme
-sample reports (`7428 * 16384 + 16383 = 121,716,735`), exported as a
-constant so you scale positions against the device's own range instead of
-a number copied into your firmware.  Read it once at startup — it needs
+The `max` register at `0x07` is the **full-scale count**: the same value
+the extreme sample reports (`7428 * 16384 + 16383 = 121,716,735`), exported
+as a constant so you scale positions against the device's own range instead
+of a number copied into your firmware.  Read it once at startup — it needs
 no polling, never changes with the shaft, and reads the same before the
 first sample and while an encoder is faulted.
 
 Reading it is always three steps: write the register pointer you want
-(`0x00` for the snapshot, `0x07` for the full-scale count), read the
-bytes back (one combined transaction, or two separate ones — the pointer
-persists), interpret.
+(`0x00` for the snapshot, `0x07` for the full-scale count), read the bytes
+back (one combined transaction, or two separate ones — the pointer
+persists until the read consumes it), interpret.
 
 ### Wheel index (0..3)
 
@@ -100,7 +100,8 @@ unhappy when the position cannot: the Sun register is the low 14 bits of
 `pos`, and the three driven registers are the gear phases behind its turn
 count (a driven wheel turns 13/teeth of a turn per input turn — Gear1 runs
 13/17 as fast as the input).  Diagnostic only: `pos` (0x00) stays the
-certified position, and a wheel whose read failed keeps its previous angle
+position result (certified only when the status valid bit is set), and a
+wheel whose read failed keeps its previous angle
 here — the status health bit names it, so a held value is never mistaken
 for a live one (wire-level details: `docs/i2c.md`; the hardware side:
 `docs/pcb-design-guide.md` §10).
@@ -148,10 +149,11 @@ every block from one sample.
   Only then is the sample certified.
 - `status` bits 1..4 set: an encoder read failed; the bits name it —
   bit1 = Sun, bit2 = Gear1, bit3 = Gear2, bit4 = Gear3.  The position
-  bytes keep the last certified count.
+  bytes still carry the latest decode (possibly rejected) with `valid`
+  clear; do not use them as certified.
 - `status == 0x00`: all reads were clean, but the slew guard rejected
-  the decode (transient misread); position bytes again keep the last
-  certified count.
+  the decode (transient misread); the position bytes again carry the
+  latest (rejected) decode with `valid` clear.
 - Either rejection clears by itself on the next good sample — there are
   no commands or resets a host can issue (writes other than the register
   pointer do nothing).
@@ -407,14 +409,15 @@ void PollEncoder(void)
     else if ((snap.Status & ENC_STATUS_HEALTH_MASK) != 0u)
     {
         /* an encoder read failed: snap.Status bits 1..4 name it
-         * (bit1 = Sun .. bit4 = Gear3); hold the last good position
-         * and flag a fault */
+         * (bit1 = Sun .. bit4 = Gear3); flag a fault.  The position
+         * bytes may carry a rejected decode -- keep your last good
+         * value, not snap.Position. */
     }
     else
     {
         /* status == 0x00: all reads clean but the slew guard rejected
          * this sample (transient misread); position bytes hold the
-         * last certified value */
+         * latest (rejected) decode */
     }
 }
 ```
@@ -424,16 +427,18 @@ void PollEncoder(void)
 - **Partial reads are fine**: 4 bytes = position only, 5 = position +
   status, 7 = the poll frame, 11 = the main map; the four gear angles are
   8 bytes from pointer `0x0B`, and one wheel's diagnostics are 8 bytes
-  from `0x13 + 8·wheel` (32 for all four).  Reading less than the full
-  map never disturbs later reads (the pointer advances, never wraps; past
-  the map everything reads 0).  The full-scale count is a 4-byte read at
-  pointer `0x07` on its own, which a poll never needs.
+  from `0x13 + 8·wheel` (32 for all four).  A read consumes the register
+  pointer (it parks past the map), so select the register again before the
+  next read; a read with no pointer write returns 0.  The full-scale count
+  is a 4-byte read at pointer `0x07` on its own, which a poll never needs.
 - **Two transactions instead of one** also work — write the pointer, then
   read: `HAL_I2C_Master_Transmit(&hi2c2, ENC_ADDR, (uint8_t[]){0x00}, 1u,
   timeout)` followed by `HAL_I2C_Master_Receive(&hi2c2, ENC_ADDR, frame,
-  ENC_FRAME_LEN, timeout)`.  The pointer persists between transactions.
-  Note that after a STOP the snapshot may have advanced one sample — you
-  still get one self-consistent snapshot, never a torn mix.
+  ENC_FRAME_LEN, timeout)`.  The pointer persists from the write until the
+  read consumes it, so write it again before each read.  Note that after a
+  STOP the snapshot may have advanced one sample — you still get one
+  self-consistent snapshot, never a torn mix (the sample loop publishes it
+  under a short critical section).
 - **Non-blocking hosts**: `HAL_I2C_Mem_Read_IT` / `HAL_I2C_Mem_Read_DMA`
   take the same arguments; the layout and semantics are unchanged.
 - **NACK on every transaction**: unit not powered or not on this bus —
@@ -507,7 +512,7 @@ for the detail.  Failures:
 - Note what the guard does *not* do: it keeps measuring from the last
   accepted turn count, so `valid` stays 0 until the decode lands within
   1 turn of it again — a persistent mechanical fault keeps `valid` at 0
-  while the position bytes stay on the last certified count.
+  while the position bytes carry the latest rejected decode.
 
 ### `seq` stopped ticking
 

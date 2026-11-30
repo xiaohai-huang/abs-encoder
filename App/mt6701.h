@@ -15,9 +15,8 @@
  * Sun is the input shaft, Gear1..3 the driven gears.  On this board
  * Sun/Gear1 share SPI1 (CSN1/CSN2) and Gear2/Gear3 share SPI2 (CSN3/CSN4);
  * the role maps to bus and CS in the HAL backends (wiring table in
- * hal_stm32.cpp).  Only this file and the simulated chips
- * (sim/mt6701_slave_sim.cpp) know the frame format; everything else
- * consumes a resolved 14-bit angle.
+ * hal_stm32.cpp).  The frame layout is private to this class; EncodeFrame
+ * exposes frame construction for tests and the simulated chips.
  */
 #ifndef APP_MT6701_H
 #define APP_MT6701_H
@@ -47,8 +46,13 @@ class Mt6701
 {
 public:
     static constexpr uint16_t AngleMax     = 16383u;
-    static constexpr uint16_t EncoderCount = 4u; /* 0,1 on SPI1; 2,3 on SPI2 */
-    static constexpr int      BytesInFrame = 3;  /* one 24-bit SSI frame */
+    static constexpr uint32_t CountsPerTurn = AngleMax + 1u; /* 16384 */
+    static constexpr int      BytesInFrame  = 3; /* one 24-bit SSI frame */
+
+    /** Frame status bit masks (Mg[3:0], shifted down to a byte). */
+    static constexpr uint8_t StatusTrackLossMask  = 0x08u; /* Mg[3]: loss of track */
+    static constexpr uint8_t StatusPushButtonMask = 0x04u; /* Mg[2]: unused here */
+    static constexpr uint8_t StatusFieldMask      = 0x03u; /* Mg[1:0]: field strength */
 
     /**
      * Read one angle frame with status validation and retries.
@@ -62,8 +66,12 @@ public:
      */
     static int ReadSample(Hal& hal, EncoderRole encoder, Mt6701Sample& sample);
 
-    /** Raw 24-bit frame access without validation (diagnostics, tests). */
-    static int ReadFrame(Hal& hal, EncoderRole encoder, uint8_t frame[3]);
+    /**
+     * Build one 24-bit SSI frame (angle, status and CRC) for tests and the
+     * simulated chips.  `angle` and `status` are masked to their fields;
+     * the return value is the frame as an MSB-first 24-bit word.
+     */
+    static uint32_t EncodeFrame(uint16_t angle, uint8_t status);
 
     /**
      * CRC-6 over the 18 data bits (angle + status), returned in the low
@@ -71,7 +79,7 @@ public:
      * MSB first -- per datasheet Rev 1.8, SSI section, and confirmed against
      * real silicon (docs/MT6701.md).  Every frame is validated with it.
      */
-    static uint8_t ComputeCrc6(const uint8_t frame[3]);
+    static uint8_t ComputeCrc6(const uint8_t frame[BytesInFrame]);
 
     static constexpr int Ok             = 0;
     static constexpr int ErrFault       = -1; /* chip reported track loss / bad field */
@@ -103,9 +111,9 @@ private:
     static constexpr uint8_t CrcFieldMask =
         static_cast<uint8_t>((1u << CrcFieldBits) - 1u);
 
-    /* bits of the resolved status byte (frame bits 9..6 shifted down). */
-    static constexpr uint8_t StatusTrackLossMask = 0x08u; /* bit 3 */
-    static constexpr uint8_t StatusFieldMask     = 0x03u; /* bits 1..0 */
+    /** Raw 24-bit frame access without validation (ReadSample only). */
+    static void ReadFrame(Hal& hal, EncoderRole encoder,
+                          uint8_t frame[BytesInFrame]);
 
     static uint8_t UpdateCrc6(uint8_t crc, uint8_t frameByte, int bitCount);
 };

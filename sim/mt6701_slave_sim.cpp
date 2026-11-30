@@ -1,54 +1,49 @@
 /**
  * @file mt6701_slave_sim.cpp
- * @brief Simulated MT6701 SSI slaves.  Mirror the frame construction from
- *        the datasheet: 24 bits MSB first, angle in bits 23..10, status
- *        bits 9..6, CRC-6 in bits 5..0.  Use the same CRC function as the
- *        firmware driver (App/mt6701.cpp).  One chip per encoder role.
+ * @brief Simulated MT6701 SSI slaves.  The frame itself is built by the
+ *        production protocol layer (Mt6701::EncodeFrame), so the SSI
+ *        layout and CRC cannot drift between firmware and simulation.
  */
 #include "mt6701_slave_sim.h"
 
 #include <cstddef> /* size_t: explicit, not every libstdc++ leaks it via
-                      <cstdint> the way MinGW's does */
+                      <cstdint> */
 
 #include "gear_train_sim.h"
 #include "mt6701.h"
 
 namespace
 {
+constexpr size_t ChipCount = static_cast<size_t>(EncoderRole::RoleCount);
+
 size_t RoleIndex(EncoderRole encoder)
 {
     return static_cast<size_t>(encoder);
 }
 } // namespace
 
-Mt6701SlaveSim::SimulatedChip
-    Mt6701SlaveSim::_chips[Mt6701::EncoderCount];
+Mt6701SlaveSim::SimulatedChip Mt6701SlaveSim::_chips[ChipCount];
 uint32_t Mt6701SlaveSim::_shaftCounts = 0u;
 
 void Mt6701SlaveSim::BuildFrame(SimulatedChip& chip)
 {
-    uint32_t frame = static_cast<uint32_t>(chip.Angle & Mt6701::AngleMax) << 10;
+    uint8_t status = 0u;
     if (chip.HasTrackLoss)
     {
-        frame |= 1u << 9; /* frame bit 9 = track loss */
+        status |= Mt6701::StatusTrackLossMask;
     }
-    frame |= static_cast<uint32_t>(chip.FieldStatus & 0x03u) << 6;
+    status |= static_cast<uint8_t>(chip.FieldStatus & Mt6701::StatusFieldMask);
 
-    uint8_t frameBytes[3] = {static_cast<uint8_t>(frame >> 16),
-                             static_cast<uint8_t>(frame >> 8),
-                             static_cast<uint8_t>(frame)};
-    uint8_t crc = Mt6701::ComputeCrc6(frameBytes);
+    chip.Frame = Mt6701::EncodeFrame(chip.Angle, status);
     if (chip.IsCrcBroken)
     {
-        crc ^= 0x01u;
+        chip.Frame ^= 0x01u; /* corrupt the CRC field */
     }
-
-    chip.Frame = frame | static_cast<uint32_t>(crc & 0x3Fu);
 }
 
 void Mt6701SlaveSim::Init()
 {
-    for (size_t i = 0u; i < Mt6701::EncoderCount; i++)
+    for (size_t i = 0u; i < ChipCount; i++)
     {
         _chips[i].Angle = 0u;
         _chips[i].HasTrackLoss = false;
@@ -64,15 +59,11 @@ void Mt6701SlaveSim::Init()
 void Mt6701SlaveSim::SetShaftPosition(uint32_t inputCounts)
 {
     _shaftCounts = GearTrainSim::WrapShaftPosition(inputCounts);
-
-    _chips[RoleIndex(EncoderRole::Sun)].Angle =
-        GearTrainSim::SunAngle(_shaftCounts);
-    _chips[RoleIndex(EncoderRole::Gear1)].Angle = GearTrainSim::WheelAngle(
-        _shaftCounts, GearConfig::DrivenTeethCounts[0]);
-    _chips[RoleIndex(EncoderRole::Gear2)].Angle = GearTrainSim::WheelAngle(
-        _shaftCounts, GearConfig::DrivenTeethCounts[1]);
-    _chips[RoleIndex(EncoderRole::Gear3)].Angle = GearTrainSim::WheelAngle(
-        _shaftCounts, GearConfig::DrivenTeethCounts[2]);
+    const GearAngles angles = GearTrainSim::AnglesAt(_shaftCounts);
+    for (size_t i = 0u; i < ChipCount; i++)
+    {
+        _chips[i].Angle = angles[static_cast<EncoderRole>(i)];
+    }
 }
 
 void Mt6701SlaveSim::AdvanceShaft(int32_t delta)
@@ -127,7 +118,7 @@ uint8_t Mt6701SlaveSim::Transfer(EncoderRole encoder, uint8_t txByte)
     }
 
     uint8_t rxByte = 0u;
-    if (chip.ByteIndex >= 0 && chip.ByteIndex < 3)
+    if (chip.ByteIndex >= 0 && chip.ByteIndex < Mt6701::BytesInFrame)
     {
         rxByte = static_cast<uint8_t>(chip.Frame >> (16 - 8 * chip.ByteIndex));
     }
@@ -155,7 +146,8 @@ void Mt6701SlaveSim::SetFieldStatus(EncoderRole encoder, uint8_t status)
 {
     if (encoder < EncoderRole::RoleCount)
     {
-        _chips[RoleIndex(encoder)].FieldStatus = status & 0x03u;
+        _chips[RoleIndex(encoder)].FieldStatus =
+            static_cast<uint8_t>(status & Mt6701::StatusFieldMask);
     }
 }
 

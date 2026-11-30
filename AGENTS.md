@@ -6,22 +6,23 @@ Firmware for a battery-free multi-turn absolute encoder on an STM32F103C8Tx (Cor
 
 - `Core/` — application code (CubeMX-generated `main.c`, `spi.c`, `i2c.c`, `tim.c`, `gpio.c`, IT/MSP files)
 - `App/` — hand-written C++11 application logic (classes + `constexpr`; compiled with `-fno-exceptions -fno-rtti -fno-threadsafe-statics`), split by hardware dependency:
-  - `hal.h` — the only interface the logic depends on: `class Hal` (virtual SPI byte exchange + CS, µs clock, busy-wait delay) and `extern Hal& hal` (the backend instance) — grblHAL-style HAL
+  - `hal.h` — the only interface the logic depends on: `class Hal` (virtual SPI byte exchange + CS, µs clock, busy-wait delay, and the short critical section used to publish the I2C snapshot) and `extern Hal& hal` (the backend instance) — grblHAL-style HAL
   - `mt6701.h/.cpp` — MT6701 SSI protocol layer (`class Mt6701`, stateless): 24-bit frame decode, status validation, retries; CRC-6 validation, X^6+X+1 per datasheet §7.8.2 — see `docs/MT6701.md`. All calls are indexed by `EncoderRole` — `Sun` is the input shaft, `Gear1..3` the driven gears (wiring: Sun/Gear1 on SPI1 via CSN1/CSN2, Gear2/Gear3 on SPI2 via CSN3/CSN4 — the `_encoderWiring` table in `hal_stm32.cpp`)
-  - `gear_config.h` — compile-time mechanical config: `enum class EncoderRole` plus the `GearConfig` `constexpr` namespace (input + driven tooth counts, turn-field width, slew limit); changing gears = edit this header, rebuild, reflash
-  - `gear_decode.h/.cpp` — absolute multi-turn decode (`class GearDecoder`): the constructor validates the geometry, per-sample CRT over the three gear residues, slew-guarded (jumps > `GearConfig::MaxTurnsDelta` rejected as misreads, last position held). No storage; the only state is the last accepted turn count
-  - `i2c_pos.h/.cpp` — I2C slave host port (`class PositionRegister`, shared `positionRegister` instance): the decoded position as one combined 27-bit count (`turns·16384 + angle`), a one-byte status (bit0 = valid, bits 1..4 = per-encoder read health), a 16-bit sample counter, the constant full-scale count (`MaxPosition`, register 0x07, derived from `gear_config.h` so a host scales against this build's real range), each gear's own measured angle (register 0x0B, one uint16 per `EncoderRole` — the raw per-wheel readings, for bring-up) and a per-wheel read-diagnostics block (register 0x13, 8 bytes per `EncoderRole`: failure cause — magnetic vs no-valid-frame —, the raw MT6701 status, saturating per-cause failure counters, and the seq of that wheel's last failure); pure logic (no HAL). The snapshot is packed into one 32-bit word so an address-match read can never tear; wire protocol in `docs/i2c.md`
+  - `gear_config.h` — compile-time mechanical config and role-indexed types: `enum class EncoderRole`, the `RoleArray<T>`/`GearAngles` sample type, plus the `GearConfig` `constexpr` namespace (input + driven tooth counts, turn-field width, slew limit); changing gears = edit this header, rebuild, reflash
+  - `gear_decode.h/.cpp` — absolute multi-turn decode (`class GearDecoder`): the constructor validates the geometry, per-sample CRT over the three gear residues, slew-guarded (jumps > `GearConfig::MaxTurnsDelta` rejected as misreads; tracking stays on the last accepted turn count, while the map publishes the rejected decode flagged invalid). No storage; the only state is the last accepted turn count and whether a sample has been seen
+  - `i2c_pos.h/.cpp` — I2C slave host port (`class PositionRegister`, shared `positionRegister` instance): the decoded position as one combined 27-bit count (`turns·16384 + angle`), a one-byte status (bit0 = valid, bits 1..4 = per-encoder read health), a 16-bit sample counter, the constant full-scale count (`MaxPosition`, register 0x07, derived from `gear_config.h` so a host scales against this build's real range), each gear's own measured angle (register 0x0B, one uint16 per `EncoderRole` — the raw per-wheel readings, for bring-up) and a per-wheel read-diagnostics block (register 0x13, 8 bytes per `EncoderRole`: failure cause — magnetic vs no-valid-frame —, the raw MT6701 status, saturating per-cause failure counters, and the seq of that wheel's last failure); pure logic (no HAL). The whole snapshot (position, status, counter, angles, diagnostics) is published under a short HAL critical section and copied once by the address-match read, so a transaction never mixes samples; wire protocol in `docs/i2c.md`
   - `app_entry.h/.cpp` — the only C-compatible surface (`extern "C"` `AppInit` / `AppProcessSample` / `AppReset`): owns the firmware's sample state and decoder instance, called from the CubeMX-generated C `main.c` (`AppReset` re-arms the decoder and clears the map; the sim GUI uses it to re-sync after an arbitrary shaft jump)
   - `hal_stm32.cpp` — STM32 backend (`class Stm32Hal`): SPI1 + SPI2, role-keyed `_encoderWiring` wiring table binding each `EncoderRole` to its CSN pin and SPI bus, DWT µs clock, and the I2C1 slave transport (own address applied at runtime, EV/ER interrupts, listen-IT callbacks); the only firmware file that touches STM32 HAL
 - `sim/` — PC build of the same `App/` logic (test only, not in the firmware build):
-  - `hal_sim.cpp` — PC backend (`class SimHal`, QPC clock, SPI bridged to the fake chips)
-  - `mt6701_slave_sim.h/.cpp` — simulated MT6701 speaking the real 24-bit SSI frame (`class Mt6701SlaveSim`), with fault/CRC injection controls; also models one input shaft and the gear train (`SetShaftPosition`/`AdvanceShaft`) so all four wheels move together
-  - `gear_train_sim.h` — header-only mechanical plant (one input-shaft position → the four wheel angles), shared by the chip simulator and the unit test
-  - `sim_main.cpp` — assert-based integration harness (shaft model → SSI read path → decode → I2C register map, including a moving shaft)
+  - `hal_sim.cpp` — PC backend (`class SimHal`: QPC clock on Windows, `steady_clock` on POSIX; SPI bridged to the fake chips)
+  - `mt6701_slave_sim.h/.cpp` — simulated MT6701 speaking the real 24-bit SSI frame (`class Mt6701SlaveSim`), with fault/CRC injection controls; frames are built by `Mt6701::EncodeFrame`, so the layout cannot drift from the driver. Also models one input shaft and the gear train (`SetShaftPosition`/`AdvanceShaft`) so all four wheels move together
+  - `gear_train_sim.h` — header-only mechanical plant (one input-shaft position → the four wheel angles via `AnglesAt`), shared by the chip simulator, the harness and the unit test
+  - `sim_util.h` — shared role-name/parse and little-endian register helpers for the console and GUI
+  - `sim_main.cpp` — check-based integration harness (shaft model → SSI read path → decode → I2C register map, including a moving shaft)
   - `interactive_main.cpp` — stdin console (`make interactive`): place/move the modelled shaft, read chips, run `AppProcessSample`, dump the register map, inject faults
   - `gui_main.cpp` — localhost web GUI (`make gui`, http://127.0.0.1:8080/): gear-train view, shaft slider/play, decoded position, chips, register diagnostics and fault injection over a tiny embedded HTTP server
   - `test_gear_decode.cpp` — standalone unit test of `GearDecoder` (links only `App/gear_decode.cpp`, no simulated hardware); uses the same plant via `gear_train_sim.h`
-  - `Makefile` (`make run`) — builds and runs both binaries
+  - `Makefile` (`make run`) — builds and runs the integration harness and the unit test; `make interactive`/`make gui` build the two tools
 - `Drivers/` — STM32F1xx HAL + CMSIS (vendor code, don't hand-edit)
 - `multi-turn-absolute-encoder.ioc` — STM32CubeMX project; source of truth for peripheral config
 - `docs/MT6701.md` — MT6701 datasheet summary (Rev 1.8); the protocol layer is verified against it
@@ -32,7 +33,7 @@ Firmware for a battery-free multi-turn absolute encoder on an STM32F103C8Tx (Cor
 - `STM32F103XX_FLASH.ld` — linker script (custom scatter file referenced by `.eide/eide.yml`)
 - `startup_stm32f103xb.s` — startup assembly
 - `.eide/eide.yml` — Embedded IDE (EIDE) project: Debug and Release targets, toolchain and flash settings
-- `CMakeLists.txt`, `CMakePresets.json`, `cmake/` — CubeMX-generated CMake byproduct; unused (EIDE is the build system actually used) and gitignored — CubeMX recreates them on every code generation
+- `CMakeLists.txt`, `CMakePresets.json`, `cmake/` — CubeMX may generate these on demand; unused (EIDE is the build system actually used) and gitignored — do not rely on them being present
 
 ## Build
 
@@ -42,17 +43,17 @@ Builds go through the EIDE extension — from the VS Code UI (`Ctrl+Shift+B`, ta
 - Register it in the agent client as HTTP at `http://localhost:8940/mcp` (the server entry needs `"noProxy": "localhost,127.0.0.1"` to bypass the system proxy). Tools take the project `uid` from `.eide/eide.yml` (`miscInfo.uid`).
 - Prefer MCP tools over hand-editing `.eide/eide.yml`; if you do edit it manually, call `eide_reload` first so the extension regenerates `builder.params` (the snapshot `unify_builder` consumes — CLI builds with stale params silently ignore config changes).
 
-Build outputs (`.elf`/`.hex`/`.map`) land in `build/<Config>/`; `build/` is gitignored. Flashing is via STLink SWD (cortex-debug) from within VS Code — there is no CLI flash script.
+Build outputs (`.elf`/`.hex`/`.map`) land in `build/<Config>/`; `build/` is gitignored. Flashing is via ST-Link SWD (EIDE's OpenOCD uploader, or cortex-debug) from within VS Code — there is no CLI flash script.
 
-Toolchain settings (from `.eide/eide.yml`): C11 + C++11, `-fno-exceptions -fno-rtti -fno-threadsafe-statics`, `-Wall`, newlib-nano, `-lm`, function/data sections, `--gc-sections`; Debug = `-Og`, Release = `-Os`; output is ELF + HEX (no `.bin`).
+Toolchain settings (from `.eide/eide.yml`): C11 + C++11, `-fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-unwind-tables`, `-Wall`, newlib-nano, `-lm`, function/data sections, `--gc-sections`; Debug = `-Og`, Release = `-Os`; output is ELF + HEX (no `.bin`).
 
 ### PC test build (sim/)
 
 `App/` logic (Mt6701 + GearDecoder + PositionRegister) is compiled against the sim backend and the fake MT6701 chip — same source, no firmware needed:
 
 ```
-cd sim && make run        # MinGW gcc; WinLibs installed via winget lives in
-                          # %LOCALAPPDATA%\Microsoft\WinGet\Packages\...\mingw64\bin
+cd sim && make run        # host g++: system compiler on Linux/macOS,
+                          # MinGW-w64 on Windows
 cd sim && make interactive  # console: move the shaft, read chips, run samples
 cd sim && make gui          # web GUI: http://127.0.0.1:8080/
 ```

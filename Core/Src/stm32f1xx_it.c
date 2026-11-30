@@ -216,8 +216,8 @@ void TIM2_IRQHandler(void)
 
 /* I2C1 slave transport for the position register map (App/i2c_pos.h,
  * docs/i2c.md).  Hand-written here because the .ioc never had I2C1
- * interrupts enabled: hal_stm32.c turns the NVIC lines on at init.  If you
- * ever enable I2C1_EV_IRQn/I2C1_ER_IRQn in CubeMX, delete these two
+ * interrupts enabled: hal_stm32.cpp turns the NVIC lines on at init.  If
+ * you ever enable I2C1_EV_IRQn/I2C1_ER_IRQn in CubeMX, delete these two
  * handlers and use the ones it generates. */
 void I2C1_EV_IRQHandler(void)
 {
