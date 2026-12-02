@@ -32,22 +32,35 @@ Firmware for a battery-free multi-turn absolute encoder on an STM32F103C8Tx (Cor
 - `docs/i2c.md` — I2C host port spec (slave address, register map, transactions)
 - `docs/i2c-host-guide.md` — host-side integration guide (wire walk-through, STM32 HAL example code)
 - `docs/pcb-design-guide.md` — hardware-side contract for the PCB (pin map/netlist, power, MT6701 circuit, gear-axis placement, routing, BOM, fab, bring-up over I2C)
-- `STM32F103XX_FLASH.ld` — linker script (custom scatter file referenced by `.eide/eide.yml`)
+- `STM32F103XX_FLASH.ld` — linker script (referenced by the `Makefile`)
 - `startup_stm32f103xb.s` — startup assembly
-- `.eide/eide.yml` — Embedded IDE (EIDE) project: Debug and Release targets, toolchain and flash settings
-- `CMakeLists.txt`, `CMakePresets.json`, `cmake/` — CubeMX may generate these on demand; unused (EIDE is the build system actually used) and gitignored — do not rely on them being present
+- `Makefile` — authoritative firmware build: Debug/Release, GCC flags, OpenOCD `flash` target
+- `.vscode/c_cpp_properties.json` — C/C++ IntelliSense include paths, defines and compiler path
+- `CMakeLists.txt`, `CMakePresets.json`, `cmake/` — CubeMX may generate these on demand; unused (the `Makefile` is the build system actually used) and gitignored — do not rely on them being present
 
 ## Build
 
-Builds go through the EIDE extension — from the VS Code UI (`Ctrl+Shift+B`, tasks in `.vscode/tasks.json`) or, for agents, through EIDE's MCP server:
+The root `Makefile` is the firmware build. It needs `arm-none-eabi-gcc/g++` on
+`PATH`; set `GCC_PATH` to a toolchain's `bin` directory if it is not on `PATH`:
 
-- The MCP server runs from the extension when `EIDE.MCP.Server.Enable` is on (port 8940; both keys are set in `awesome-abs-encoder.code-workspace` → `settings`). It only lives while VS Code is open with the project — it auto-exits ~3 s after the extension host disconnects.
-- Register it in the agent client as HTTP at `http://localhost:8940/mcp` (the server entry needs `"noProxy": "localhost,127.0.0.1"` to bypass the system proxy). Tools take the project `uid` from `.eide/eide.yml` (`miscInfo.uid`).
-- Prefer MCP tools over hand-editing `.eide/eide.yml`; if you do edit it manually, call `eide_reload` first so the extension regenerates `builder.params` (the snapshot `unify_builder` consumes — CLI builds with stale params silently ignore config changes).
+```sh
+make                                      # Debug -> build/Debug/awesome-abs-encoder.elf
+make CONFIG=Release                       # Release -> build/Release/...
+make flash                                # build Debug + program via OpenOCD/ST-Link
+make clean
+```
 
-Build outputs (`.elf`/`.hex`/`.map`) land in `build/<Config>/`; `build/` is gitignored. Flashing is via ST-Link SWD (EIDE's OpenOCD uploader, or cortex-debug) from within VS Code — there is no CLI flash script.
+In VS Code, `Ctrl+Shift+B` runs the `build` task; the `flash` task programs via
+OpenOCD; `F5` starts the Cortex-Debug launch config (OpenOCD/ST-Link, and it
+runs `build` first). Outputs (`.elf`/`.hex`/`.bin`/`.map`) land in
+`build/<Config>/`; `build/` is gitignored. There is no separate CLI flash
+script beyond `make flash`.
 
-Toolchain settings (from `.eide/eide.yml`): C11 + C++11, `-fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-unwind-tables`, `-Wall`, newlib-nano, `-lm`, function/data sections, `--gc-sections`; Debug = `-Og`, Release = `-Os`; output is ELF + HEX (no `.bin`).
+Build flags: C11 + C++11, `-fno-exceptions -fno-rtti -fno-threadsafe-statics
+-fno-unwind-tables`, `-Wall`, newlib-nano, `-lm`, function/data sections,
+`--gc-sections`, `-funsigned-char`; Debug = `-Og`, Release = `-Os`. The
+`Makefile` globs `Core/Src/*.c`, `Drivers/STM32F1xx_HAL_Driver/Src/*.c` and
+`App/*.cpp`, plus `startup_stm32f103xb.s`.
 
 ### PC test build (sim/)
 
@@ -64,14 +77,15 @@ Exit code 0 = all checks pass. CRC-6 validation is always on.
 
 ## CubeMX regeneration rules
 
-Code under `Core/` is regenerated from the `.ioc`. Any manual code must live inside `/* USER CODE BEGIN x */ ... /* USER CODE END x */` blocks — anything outside them is overwritten on regeneration. New user source files, include paths, and defines go in `.eide/eide.yml` (and the CMake lists if you also keep that path working); `srcDirs` covers `Core/`, `Drivers/` and `App/`. Don't put hand code in `Core/` outside USER CODE blocks — put it in `App/`. Keep `sim/` out of the firmware build (it's not in `srcDirs`); files there are PC-only.
+Code under `Core/` is regenerated from the `.ioc`. Any manual code must live inside `/* USER CODE BEGIN x */ ... /* USER CODE END x */` blocks — anything outside them is overwritten on regeneration. New user source files, include paths, and defines go in the `Makefile`; its wildcards cover `Core/Src/`, `Drivers/STM32F1xx_HAL_Driver/Src/` and `App/`. Don't put hand code in `Core/` outside USER CODE blocks — put it in `App/`. Keep `sim/` out of the firmware build (the `Makefile` does not reference it); files there are PC-only.
 
 ## Gotchas
 
 - The four CSN pins (User Labels CSN1..CSN4) are configured as push-pull outputs initialized **HIGH** (deselected) via `PinState` in the `.ioc` (high speed); `hal.Init()` also raises them defensively before the first frame. Keep referencing them by label — CubeMX regenerates `CSNx_Pin`/`CSNx_GPIO_Port` from the labels.
 - The I2C slave address is applied at runtime: generated `i2c.c` keeps `OwnAddress1 = 0`, `hal_stm32.cpp` re-inits with `PositionRegister::Address` in `hal.Init()`. The `I2C1_EV/ER_IRQHandler` stubs live in the file-level USER CODE block of `stm32f1xx_it.c` (the `.ioc` has no I2C1 NVIC lines) — if you enable those lines in CubeMX, delete the stubs. PB6/PB7 are open-drain; the bus needs external pull-ups.
 - Only `app_entry.h` is C-compatible — `Core/Src/main.c` must not include the other App headers (they are C++: classes, references, constexpr). The generated C code talks to the application exclusively through the `extern "C"` `AppInit`/`AppProcessSample` bridge.
-- The CMake files are a CubeMX byproduct (gitignored and untracked; CubeMX recreates them on every code generation). If they're ever run: CMake presets write to `build/<preset>/` — `cmake --preset Debug` would clobber EIDE's `build/Debug` artifacts, so avoid it.
-- clangd (`.clangd`) reads `compile_commands.json` from `build/Debug`; if IntelliSense is stale, run a Debug build first.
+- The CMake files are a CubeMX byproduct (gitignored and untracked; CubeMX may recreate them on every code generation). The `Makefile` is the build system; if CMake is ever run, `cmake --preset Debug` writes to `build/Debug` and would clobber the Makefile artifacts, so avoid it.
+- C/C++ IntelliSense is configured by `.vscode/c_cpp_properties.json` (compilerPath `/usr/local/bin/arm-none-eabi-gcc`); no `compile_commands.json` or `.clangd` is needed.
+- The VS Code tasks rely on `arm-none-eabi-*` being on `PATH` (this machine links `/opt/arm-gnu-toolchain-14.3.rel1/bin` into `/usr/local/bin`). For a different toolchain, put its `bin` on `PATH` or pass `GCC_PATH` to `make`; update the local `.vscode/launch.json` GDB path and the `compilerPath` in `.vscode/c_cpp_properties.json`. `.vscode/launch.json` is gitignored; `.vscode/tasks.json` and `.vscode/c_cpp_properties.json` are tracked.
 - `.clang-format` is Microsoft-based: 4 spaces, Linux brace style, `SortIncludes: false`, no column limit. Match it for new code.
 - Commit messages follow Conventional Commits: `type(scope): description`, e.g. `fix(encoder): correct SPI read timing` or `feat(core): add raw mode`. One line, imperative mood.

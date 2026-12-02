@@ -4,36 +4,51 @@
         {
             "label": "build",
             "type": "shell",
-            "command": "${command:eide.project.build}",
-            "group": "build",
-            "problemMatcher": []
+            "command": "make -j$(nproc)",
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "problemMatcher": [
+                "$gcc"
+            ]
         },
         {
             "label": "flash",
             "type": "shell",
-            "command": "${command:eide.project.uploadToDevice}",
+            "command": "make -j$(nproc) flash",
             "group": "build",
             "problemMatcher": []
         },
         {
             "label": "build and flash",
             "type": "shell",
-            "command": "${command:eide.project.buildAndFlash}",
+            "command": "make -j$(nproc) all flash",
             "group": "build",
-            "problemMatcher": []
+            "problemMatcher": [
+                "$gcc"
+            ]
         },
         {
             "label": "rebuild",
             "type": "shell",
-            "command": "${command:eide.project.rebuild}",
+            "command": "make clean && make -j$(nproc)",
             "group": "build",
-            "problemMatcher": []
+            "problemMatcher": [
+                "$gcc"
+            ]
         },
         {
             "label": "clean",
             "type": "shell",
-            "command": "${command:eide.project.clean}",
+            "command": "make clean",
             "group": "build",
+            "problemMatcher": []
+        },
+        {
+            "label": "size",
+            "type": "shell",
+            "command": "make size",
             "problemMatcher": []
         }
     ]

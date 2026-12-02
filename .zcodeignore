@@ -1,9 +1,6 @@
 # dot files
-/.clangd
 /.vscode/launch.json
 /.settings
-/.eide/log
-/.eide.usr.ctx.json
 
 # project out
 /build
@@ -15,12 +12,8 @@
 /sim/build
 /sim/nvs.bin
 
-# eide template
-*.ept
-*.eide-template
-
-# CubeMX CMake byproduct (EIDE is the build system actually used;
-# CubeMX regenerates these on every code generation)
+# CubeMX CMake byproduct (the Makefile is the build system actually used;
+# CubeMX may regenerate these on code generation)
 /CMakeLists.txt
 /CMakePresets.json
 /cmake/
