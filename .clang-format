@@ -11,10 +11,11 @@ AccessModifierOffset: -4
 NamespaceIndentation: All
 FixNamespaceComments: false
 BreakBeforeBraces: Linux
-AllowShortIfStatementsOnASingleLine: true
+AllowShortIfStatementsOnASingleLine: WithoutElse
 AllowShortLoopsOnASingleLine: true
-AllowShortBlocksOnASingleLine: true
+AllowShortBlocksOnASingleLine: Always
 IndentCaseLabels: true
-SortIncludes: false
+SortIncludes:
+  Enabled: false
 AlignConsecutiveMacros: AcrossEmptyLines
 AlignConsecutiveAssignments: Consecutive
