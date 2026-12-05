@@ -4,19 +4,32 @@
  *        are declared in gear_config.h).
  *
  * HOW IT WORKS (plain language):
- *   1. Each MT6701 measures one revolution of its gear.  Scaled by the tooth
- *      count, that angle gives how far the gear has advanced in teeth.  At
- *      input position N + theta the gear is pushed by InputTeeth * (N + theta)
- *      teeth, so the decoder first removes the sun's own within-turn share,
- *      InputTeeth * theta (read by the Sun encoder).  What remains is the
- *      input teeth passed by whole turns, modulo that gear's tooth count:
+ *
+ *   The input shaft sits at N whole turns plus a fraction theta of the
+ *   current turn.  N is what the decoder must find; theta is read directly
+ *   by the Sun encoder.  Each driven gear is a clock that shows only a
+ *   remainder of N, and the three remainders together pin N down.
+ *
+ *   1. One gear at a time.  Each MT6701 reports its gear's angle as a count
+ *      in [0, CountsPerTurn).  Dividing by CountsPerTurn gives the fraction
+ *      of a turn; multiplying by the gear's tooth count gives tooth pitches
+ *      (a full turn is `teeth` pitches) -- how many of its own teeth have
+ *      rolled past the mesh point.
+ *
+ *      One full input turn feeds InputTeeth teeth through the mesh, so over
+ *      N + theta turns the gear is pushed by InputTeeth * (N + theta) teeth.
+ *      That mixes the useful N with the already-known theta; subtract
+ *      theta's share, InputTeeth * theta (the Sun encoder supplies theta),
+ *      and round to the nearest tooth.  What remains is the number of input
+ *      teeth passed during whole turns, modulo the gear's own tooth count:
  *
  *        tooth_i = (N * InputTeeth) mod teeth_i
  *
  *   2. The Chinese Remainder Theorem combines the three tooth numbers into
  *      the unique number of input teeth that have passed, modulo the turn
- *      range M.  With spotlights e_i -- 1 modulo teeth_i, 0 modulo the other
- *      two -- the whole CRT is one weighted sum:
+ *      range M (the product of the three tooth counts).  With spotlights
+ *      e_i -- 1 modulo teeth_i, 0 modulo the other two -- the CRT is one
+ *      weighted sum:
  *
  *        y = (sum tooth_i * e_i) mod M
  *
@@ -26,6 +39,15 @@
  *        N = y * inverse(InputTeeth, M) mod M
  *
  *   4. Reject physically impossible jumps (slew guard).
+ *
+ * Worked example with the numbers in gear_config.h (13 input teeth; driven
+ * gears 17/19/23; 16384 counts per turn; M = 7429).  Put the input at 3.25
+ * turns: N = 3, theta = 0.25, and the Sun encoder reads 4096 counts.  All
+ * three gears are pushed by 13 * 3.25 = 42.25 teeth, so their own angles are
+ * 42.25 mod 17/19/23 = 8.25/4.25/19.25 pitches, which their sensors report
+ * as about 7951/3665/13713 counts.  Removing theta's share turns those into
+ * tooth numbers 5/1/16 -- the same 39 input teeth seen mod 17/19/23.  The
+ * CRT sum is 39, and 39 * inverse(13, 7429) mod 7429 = 3, recovering N = 3.
  */
 #include "gear_decode.h"
 
@@ -87,6 +109,9 @@ static uint16_t ComputeModularInverse(uint32_t number, uint32_t modulus)
  *
  * M / teeth already contains the other tooth counts, so it vanishes on their
  * clocks; multiplying by its inverse makes it read 1 on its own.
+ *
+ * Example (M = 7429): for teeth = 17, M / 17 = 437, 437 mod 17 = 12, whose
+ * inverse is 10, so e = 4370 -- which is 1 mod 17 and 0 mod 19 and mod 23.
  */
 static uint16_t ComputeSpotlight(uint16_t teeth)
 {
@@ -98,15 +123,20 @@ static uint16_t ComputeSpotlight(uint16_t teeth)
 }
 
 /**
- * Tooth number of one driven gear: the raw angle scaled to the gear's teeth,
- * with the sun's within-turn motion removed, then rounded to the nearest
- * tooth.  Without the subtraction, the fraction of the current turn that the
- * driven gears have already travelled would be mistaken for whole turns (see
- * the file overview).
+ * Tooth number of one driven gear: the gear's measured angle, converted to
+ * tooth pitches, with the Sun encoder's within-turn share removed, then
+ * rounded to the nearest tooth.  Without the subtraction the fraction of the
+ * current input turn would be mistaken for whole turns (see the file
+ * overview).
  *
- * The raw angle is scaled by `teeth` (1/CountsPerTurn tooth units); the sun
- * contributes InputTeeth * sunSensorCount of the same units, because one sun
- * turn advances every driven gear by InputTeeth teeth.
+ * Example: rawSensorCount 7951 on a 17-tooth gear with sunSensorCount 4096
+ * (quarter turn) gives 7951 * 17 - 13 * 4096 = 81,919; dividing by 16384 and
+ * rounding yields tooth 5.
+ *
+ * The code stays integer and divides by CountsPerTurn only once, at the end:
+ * `rawSensorCount * teeth` is the pitch value times CountsPerTurn, and the
+ * sun count is scaled the same way (one sun turn advances every driven gear
+ * by InputTeeth teeth), so subtracting the two terms is exact.
  */
 static uint16_t ComputeToothNumber(uint16_t rawSensorCount, uint16_t teeth,
                                    uint16_t sunSensorCount)
