@@ -15,7 +15,6 @@
                 "STM32F103xB",
                 "DEBUG"
             ],
-            "compilerPath": "/usr/local/bin/arm-none-eabi-gcc",
             "cStandard": "c11",
             "cppStandard": "c++11",
             "intelliSenseMode": "gcc-arm"
