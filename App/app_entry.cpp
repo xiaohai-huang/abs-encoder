@@ -22,6 +22,10 @@ static GearAngles _sampleAngles;
 
 static GearDecoder _gearDecoder;
 
+/* Last decoded position; while no sample has been accepted yet (or every
+ * read of this sample failed) the map publishes it as-is, flagged invalid. */
+static GearPosition _lastPosition;
+
 /**
  * Read one wheel over SSI and translate the outcome for the I2C map:
  * the angle lands in `_sampleAngles[role]` only when the read succeeded
@@ -51,6 +55,20 @@ static void ReadWheel(EncoderRole role, PositionRegister::ReadResults& results)
     }
 }
 
+/** True when every wheel in this sample was read successfully. */
+static bool AllWheelsRead(const PositionRegister::ReadResults& results)
+{
+    for (uint8_t index = 0u; index < PositionRegister::WheelCount; index++)
+    {
+        if (results[static_cast<EncoderRole>(index)].Cause !=
+            PositionRegister::CauseOk)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 extern "C" int AppInit(void)
 {
     hal.Init();
@@ -64,6 +82,8 @@ extern "C" int AppInit(void)
 extern "C" void AppReset(void)
 {
     _gearDecoder.Reset();
+    _sampleAngles = GearAngles{};
+    _lastPosition = GearPosition{};
     hal.EnterCritical();
     positionRegister.Init();
     hal.ExitCritical();
@@ -77,11 +97,20 @@ extern "C" void AppProcessSample(void)
     ReadWheel(EncoderRole::Gear2, results);
     ReadWheel(EncoderRole::Gear3, results);
 
-    const GearPosition position = _gearDecoder.Decode(_sampleAngles);
+    /* The first accepted sample becomes the absolute reference, so it must
+       be complete: at power-up a failed read still holds zero in
+       _sampleAngles, and decoding that mix would lock the slew guard onto a
+       bogus position and reject every later (correct) sample.  Once a fix
+       exists, a held angle is fine -- it is at most one sample old, the map
+       flags the failed read, and the tracker still rejects a bad decode. */
+    if (AllWheelsRead(results) || _gearDecoder.HasFix())
+    {
+        _lastPosition = _gearDecoder.Decode(_sampleAngles);
+    }
 
     /* Publish one complete snapshot: the transport ISR reads the map while
      * this runs, so exclude it for the few stores (app_entry.h, i2c_pos.h). */
     hal.EnterCritical();
-    positionRegister.Update(position, _sampleAngles, results);
+    positionRegister.Update(_lastPosition, _sampleAngles, results);
     hal.ExitCritical();
 }

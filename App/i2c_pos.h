@@ -40,8 +40,9 @@ public:
      *               counts continuously across the turn boundary)
      *   0x04        status: one byte carrying the whole sample verdict --
      *               bit0 = 1 when the last sample is fresh and accepted
-     *               (all four encoder reads succeeded AND the slew guard
-     *               passed, i.e. the register reads exactly StatusValid);
+     *               (all four encoder reads succeeded AND the tracker
+     *               accepted the sample, i.e. the register reads exactly
+     *               StatusValid);
      *               bits 1..4 name any encoder whose read failed on the
      *               last sample (bit1 = Sun .. bit4 = Gear3)
      *   0x05..0x06  sample counter, uint16 LE: +1 per sample (wraps); a
@@ -141,7 +142,7 @@ public:
 
     /** The status register reads exactly this when the sample is
      *  certified; anything else means a read failed (bits 1..4) or the
-     *  slew guard rejected the decode (0x00). */
+     *  tracker rejected the sample (0x00). */
     static constexpr uint8_t StatusValid = 0x01u;
 
     /** Status bit of a role, set when that encoder's read failed on the

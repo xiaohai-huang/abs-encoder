@@ -30,8 +30,8 @@ spec and its numbers are normative.
 | 0x0B..0x12 | gears  | each gear's measured angle, uint16 LE (Sun, Gear1..Gear3)     |
 | 0x13..0x32 | diag   | per-wheel read diagnostics: cause, chip status, failure counters, last-failure seq (8 bytes per wheel) |
 
-Position is `turns * 16384 + angle`: turns 0..7428 from the gear phases,
-angle 0..16383 from the input shaft.  The count is continuous across the
+Position is `turns * 16384 + angle`: turns 0..7428 from the gear tooth
+positions, angle 0..16383 from the input shaft.  The count is continuous across the
 turn boundary and **absolute** — no homing, no calibration table, and it
 survives power loss of the encoder.
 
@@ -40,7 +40,7 @@ range**: the turn field is 13 bits (7,429 states in an 8,192-code field)
 and the fine angle is 14 bits (16,384 counts per turn, ≈ 0.022° per
 count); 13 + 14 is the 27 bits of the count above.  Those 7,429 turns
 are a **modulo** range, not a limit the firmware enforces: past turn
-7,428 the decode aliases back to 0, and because the gear phases are the
+7,428 the decode aliases back to 0, and because the gear tooth positions are the
 only memory the aliased reading is a perfectly valid sample.  A
 mechanical end-stop is assumed — a host that must track more than 7,429
 turns has to detect the wrap itself.
@@ -49,7 +49,7 @@ The status byte carries the whole sample verdict in one register: it
 reads exactly `0x01` when the last sample was **fresh and accepted**;
 bits 1..4 name any encoder whose read failed — bit1 = Sun, bit2 = Gear1,
 bit3 = Gear2, bit4 = Gear3; `0x00` means all reads were clean but the
-slew guard rejected the decode.
+tracker rejected the sample as implausible.
 
 The `max` register at `0x07` is the **full-scale count**: the same value
 the extreme sample reports (`7428 * 16384 + 16383 = 121,716,735`), exported
@@ -97,9 +97,9 @@ MT6701 reported on the same sample as `pos`/`status`/`seq`.
 
 They are the readings the decode consumed, so they say *which* wheel is
 unhappy when the position cannot: the Sun register is the low 14 bits of
-`pos`, and the three driven registers are the gear phases behind its turn
-count (a driven wheel turns 13/teeth of a turn per input turn — Gear1 runs
-13/17 as fast as the input).  Diagnostic only: `pos` (0x00) stays the
+`pos`, and the three driven registers are the gear tooth positions behind
+its turn count (a driven wheel turns 13/teeth of a turn per input turn —
+Gear1 runs 13/17 as fast as the input).  Diagnostic only: `pos` (0x00) stays the
 position result (certified only when the status valid bit is set), and a
 wheel whose read failed keeps its previous angle
 here — the status health bit names it, so a held value is never mistaken
@@ -145,14 +145,14 @@ every block from one sample.
 ## Trust rules (read before writing code)
 
 - `status == 0x01` (valid bit set, nothing else) means: all four sensor
-  reads succeeded **and** the decoded position passed the slew guard.
+  reads succeeded **and** the tracker accepted the sample.
   Only then is the sample certified.
 - `status` bits 1..4 set: an encoder read failed; the bits name it —
   bit1 = Sun, bit2 = Gear1, bit3 = Gear2, bit4 = Gear3.  The position
   bytes still carry the latest decode (possibly rejected) with `valid`
   clear; do not use them as certified.
-- `status == 0x00`: all reads were clean, but the slew guard rejected
-  the decode (transient misread); the position bytes again carry the
+- `status == 0x00`: all reads were clean, but the tracker rejected the
+  sample (transient misread); the position bytes again carry the
   latest (rejected) decode with `valid` clear.
 - Either rejection clears by itself on the next good sample — there are
   no commands or resets a host can issue (writes other than the register
@@ -415,7 +415,7 @@ void PollEncoder(void)
     }
     else
     {
-        /* status == 0x00: all reads clean but the slew guard rejected
+        /* status == 0x00: all reads clean but the tracker rejected
          * this sample (transient misread); position bytes hold the
          * latest (rejected) decode */
     }
@@ -502,17 +502,18 @@ for the detail.  Failures:
 - One sample with a bit set is a glitch and self-heals; the same bit set
   over many samples is one of the hardware causes above.
 
-### `status` = 0x00 — the slew guard
+### `status` = 0x00 — the tracker rejected the sample
 
-- Transient (the common case): noise pushed one gear's count across a
-  tooth-slot boundary during a move — the next sample usually recovers.
+- Transient (the common case): a misread that passed CRC but matches no
+  plausible position within one turn of the last accepted one — the next
+  sample usually recovers.
 - Persistent: eccentric or loose magnet on a gear, gear-mesh damage, or
-  the shaft genuinely faster than the guard's limit
+  the shaft genuinely faster than the tracking window
   (`GearConfig::MaxTurnsDelta` = 1 turn per 1 ms sample ≈ 1000 turns/s).
-- Note what the guard does *not* do: it keeps measuring from the last
-  accepted turn count, so `valid` stays 0 until the decode lands within
-  1 turn of it again — a persistent mechanical fault keeps `valid` at 0
-  while the position bytes carry the latest rejected decode.
+- Note what the tracker does *not* do: it keeps measuring from the last
+  accepted turn count, so `valid` stays 0 while the position bytes carry
+  the latest rejected CRT decode — a persistent mechanical fault keeps
+  `valid` at 0 until the tooth positions match a plausible move again.
 
 ### `seq` stopped ticking
 

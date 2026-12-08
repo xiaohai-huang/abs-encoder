@@ -31,10 +31,11 @@
 /* The four gear angles of the sample at 4000 turns + 333 counts of the
  * input (position 65,536,333 = 0x03E8014D), in EncoderRole order: the Sun
  * angle is the low 14 bits of that position, the driven wheels sit at their
- * exact phases at it (13/17, 13/19, 13/23 of an input turn). */
+ * exact phases at it (13/17, 13/19, 13/23 of an input turn, in the opposite
+ * sense because they mesh with the sun). */
 #define EXPECTED_ANGLES_HEALTHY                                               \
-    GEAR_ANGLE(0x014Du), GEAR_ANGLE(0x35B3u), GEAR_ANGLE(0x36C9u),            \
-        GEAR_ANGLE(0x3863u)
+    GEAR_ANGLE(0x014Du), GEAR_ANGLE(0x0A4Du), GEAR_ANGLE(0x0937u),            \
+        GEAR_ANGLE(0x079Du)
 
 /* One raw angle sample per role, in EncoderRole order. */
 static GearAngles MakeAngles(uint16_t sun, uint16_t gear1, uint16_t gear2,
@@ -745,16 +746,16 @@ static void TestGearAngles()
             ((uint32_t)bytes[2] << 16u) | ((uint32_t)bytes[3] << 24u)) %
            Mt6701::CountsPerTurn) == 333u);
 
-    /* a chip that moves on: its register follows (Gear2 at 14,125 here)
+    /* a chip that moves on: its register follows (Gear2 at 2,459 here)
        while the decoded position stays put -- the wheel is well inside its
        tooth slot, so the sample still certifies */
-    Mt6701SlaveSim::SetAngle(EncoderRole::Gear2, 14125u);
+    Mt6701SlaveSim::SetAngle(EncoderRole::Gear2, 2459u);
     AppProcessSample();
     positionRegister.Select(PositionRegister::RegisterGearAngle);
     positionRegister.Read(bytes);
-    const uint8_t expectedMoved[] = {GEAR_ANGLE(333u), GEAR_ANGLE(0x35B3u),
-                                     GEAR_ANGLE(14125u),
-                                     GEAR_ANGLE(0x3863u)};
+    const uint8_t expectedMoved[] = {GEAR_ANGLE(333u), GEAR_ANGLE(0x0A4Du),
+                                     GEAR_ANGLE(2459u),
+                                     GEAR_ANGLE(0x079Du)};
     CHECK(std::memcmp(bytes, expectedMoved, 8u) == 0);
     positionRegister.Select(PositionRegister::RegisterStatus);
     positionRegister.Read(bytes);
@@ -774,6 +775,51 @@ static void TestGearAngles()
     Mt6701SlaveSim::SetTrackLoss(EncoderRole::Gear2, false);
 }
 
+/* Power-on while one wheel cannot be read yet: the incomplete sample must
+ * not become the absolute reference.  The failed wheel still holds zero in
+ * the sample, which decodes to a bogus position; accepting it would lock
+ * the slew guard there and reject every correct sample after the chip
+ * recovers -- the field failure that motivated this test. */
+static void TestBootWithoutCompleteSample()
+{
+    std::printf("an incomplete first sample cannot poison the absolute fix\n");
+    const uint32_t inputCounts = 3000u * Mt6701::CountsPerTurn + 700u;
+    Mt6701SlaveSim::SetShaftPosition(inputCounts);
+    uint8_t bytes[PositionRegister::RegisterCount];
+
+    AppReset(); /* fresh decoder: no fix, empty map, zero-held angular state */
+
+    /* first samples: Gear1 does not answer, so its held angle is still 0 */
+    Mt6701SlaveSim::SetStuck(EncoderRole::Gear1, true);
+    for (uint32_t sampleIndex = 0u; sampleIndex < 5u; sampleIndex++)
+    {
+        AppProcessSample();
+    }
+    positionRegister.Select(0u);
+    positionRegister.Read(bytes);
+    CHECK(bytes[PositionRegister::RegisterStatus] ==
+          PositionRegister::HealthBit(EncoderRole::Gear1));
+
+    /* Gear1 recovers: the first complete sample is the absolute fix, and it
+     * must land on the true position (and certify), not on the zero-held
+     * decode accepted earlier */
+    Mt6701SlaveSim::SetStuck(EncoderRole::Gear1, false);
+    AppProcessSample();
+    positionRegister.Select(0u);
+    positionRegister.Read(bytes);
+    CHECK(bytes[PositionRegister::RegisterStatus] ==
+          PositionRegister::StatusValid);
+    const uint32_t count = static_cast<uint32_t>(bytes[0]) |
+                           (static_cast<uint32_t>(bytes[1]) << 8u) |
+                           (static_cast<uint32_t>(bytes[2]) << 16u) |
+                           (static_cast<uint32_t>(bytes[3]) << 24u);
+    CHECK(count == inputCounts);
+
+    /* leave the globals in the same "waiting for a fix" state the next test
+       would get after a reset */
+    AppReset();
+}
+
 int main()
 {
     hal.Init();
@@ -789,6 +835,7 @@ int main()
     TestMovingShaftLoop();
     TestEncoderDiagnostics();
     TestGearAngles();
+    TestBootWithoutCompleteSample();
 
     return SimCheck::Report();
 }

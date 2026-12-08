@@ -109,11 +109,12 @@ static_assert(TurnRange <= (1u << TurnFieldBits),
 
 /**
  * Maximum plausible position change between two samples, in turns.  The
- * slew guard in GearDecoder rejects larger jumps (a misread gear decodes
- * to a jump of a multiple of the other gears' product -- hundreds of
- * turns -- which no real shaft makes between samples).  Sized for the
- * worst-case shaft speed at the 1 kHz sample cadence (TIM2.ARR in CubeMX,
- * tim.c): 1 turn per 1 ms sample allows 1000 turns/s (~360,000 deg/s).
+ * tracker in GearDecoder only considers candidate turn counts within this
+ * window; a misread gear matches none of them (one tooth of slip is a
+ * multiple of the other gears' product -- hundreds of turns -- away), so
+ * it is rejected.  Sized for the worst-case shaft speed at the 1 kHz
+ * sample cadence (TIM2.ARR in CubeMX, tim.c): 1 turn per 1 ms sample
+ * allows 1000 turns/s (~360,000 deg/s).
  */
 constexpr uint16_t MaxTurnsDelta = 1u;
 } // namespace GearConfig

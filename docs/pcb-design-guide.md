@@ -343,9 +343,9 @@ The I2C register map is the board's built-in test bench
 6. **System check**: rotate the input shaft slowly through several turns —
    `pos` must move monotonically (counts = turns·16384 + angle, never
    tearing at the seam) with `status = 0x01` and the four gear angles
-   tracking smoothly; a deliberately fast flick should exercise the slew
-   guard (`status = 0x00` briefly, position bytes carrying the rejected
-   decode).  Power-cycle at random
+   tracking smoothly; a deliberately fast flick must stay tracked
+   (`status = 0x01`, position continuous); `status = 0x00` with clean
+   reads means a transient misread the tracker rejected.  Power-cycle at random
    angles: `pos` returns to the same count — the whole point of the
    design.
 

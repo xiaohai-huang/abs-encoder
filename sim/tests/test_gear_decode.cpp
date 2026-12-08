@@ -19,8 +19,9 @@
 
 /* All four readings with the input shaft `shaftCounts` past zero (1/16384
  * input revolution).  The plant is shared with the chip simulator: a driven
- * wheel turns InputTeeth/teeth revolutions per input revolution, and each
- * chip reports its own wheel's angle. */
+ * wheel meshes with the sun, so it turns InputTeeth/teeth revolutions per
+ * input revolution in the opposite sense, and each chip reports its own
+ * wheel's angle. */
 static GearAngles ShaftAngles(uint32_t shaftCounts)
 {
     return GearTrainSim::AnglesAt(shaftCounts);
@@ -96,14 +97,18 @@ static uint16_t& DrivenAngleAt(GearAngles& angles, size_t drivenIndex)
     return angles[GearConfig::DrivenRole(drivenIndex)];
 }
 
-/* The decoder's count -> tooth mapping, restated: tooth k spans
- * [ceil((16384k - 8192) / teeth), floor((16384k + 8191) / teeth)]. */
+/* The decoder's count -> tooth mapping, restated.  The driven chip counts
+ * opposite the sun and the decoder negates its count, so tooth k spans the
+ * raw counts whose forward-sense tooth is (teeth - k) % teeth:
+ * [ceil((16384k' - 8192) / teeth), floor((16384k' + 8191) / teeth)]. */
 static uint32_t CountToTooth(uint32_t rawCount, size_t gearIndex)
 {
     uint32_t teeth = GearConfig::DrivenTeethCounts[gearIndex];
-    return ((rawCount * teeth + Mt6701::CountsPerTurn / 2u) /
-            Mt6701::CountsPerTurn) %
-           teeth;
+    const uint32_t forwardTooth =
+        ((rawCount * teeth + Mt6701::CountsPerTurn / 2u) /
+         Mt6701::CountsPerTurn) %
+        teeth;
+    return (teeth - forwardTooth) % teeth;
 }
 
 /* The absolute turn count a sample should decode to: the unique T in
@@ -138,13 +143,15 @@ static uint32_t ExpectedDecodedTurns(const GearAngles& angles)
     return 0u; /* unreachable while the geometry is valid */
 }
 
-/* Raw-count range that maps to one tooth: the decoder rounds
- * count -> tooth via ((count * teeth + 8192) / 16384) % teeth, so tooth k
- * spans [ceil((16384k - 8192) / teeth), floor((16384k + 8191) / teeth)]. */
+/* Raw-count range that maps to one tooth in the decoder's numbering.  The
+ * driven chip counts opposite the sun, so decoder tooth k is the
+ * forward-sense tooth k' = (teeth - k) % teeth, which spans
+ * [ceil((16384k' - 8192) / teeth), floor((16384k' + 8191) / teeth)]. */
 static uint16_t ToothSlotLow(uint32_t toothNumber, uint32_t gearTeeth)
 {
+    const uint32_t forwardTooth = (gearTeeth - toothNumber) % gearTeeth;
     const int32_t countsPerTurn = static_cast<int32_t>(Mt6701::CountsPerTurn);
-    int32_t numerator = (int32_t)(toothNumber * Mt6701::CountsPerTurn) -
+    int32_t numerator = (int32_t)(forwardTooth * Mt6701::CountsPerTurn) -
                         countsPerTurn / 2;
     if (numerator <= 0)
     {
@@ -156,8 +163,9 @@ static uint16_t ToothSlotLow(uint32_t toothNumber, uint32_t gearTeeth)
 
 static uint16_t ToothSlotHigh(uint32_t toothNumber, uint32_t gearTeeth)
 {
+    const uint32_t forwardTooth = (gearTeeth - toothNumber) % gearTeeth;
     return static_cast<uint16_t>(
-        (toothNumber * Mt6701::CountsPerTurn + Mt6701::CountsPerTurn / 2u -
+        (forwardTooth * Mt6701::CountsPerTurn + Mt6701::CountsPerTurn / 2u -
          1u) /
         gearTeeth);
 }
@@ -434,8 +442,8 @@ static void TestReadSkew()
 
 /* Golden samples: raw MT6701 counts at known shaft positions, derived from
  * the gear ratio only -- a driven wheel turns 13/teeth revolutions per
- * input revolution -- and frozen here as literals.  The decoder cannot
- * redefine what the hardware reports at these positions. */
+ * input revolution, opposite the sun -- and frozen here as literals.  The
+ * decoder cannot redefine what the hardware reports at these positions. */
 struct GoldenSample
 {
     uint16_t Sun;
@@ -447,18 +455,18 @@ struct GoldenSample
 
 static const GoldenSample _goldenSamples[] = {
     {0u, 0u, 0u, 0u, 0u},                     /* zero position */
-    {0u, 5783u, 12935u, 15672u, 7u},          /* 7 turns, theta = 0 */
-    {631u, 6265u, 13366u, 16028u, 7u},        /* 7 turns + half a tooth */
-    {2000u, 7312u, 14303u, 418u, 7u},         /* 7 turns + 1.6 teeth */
-    {4096u, 8915u, 15737u, 1603u, 7u},        /* 7 turns + 1/4 turn */
-    {8192u, 12047u, 2156u, 3918u, 7u},        /* 7 turns + 1/2 turn, tooth edge */
-    {12000u, 14959u, 4761u, 6070u, 7u},       /* 7 turns + 9.5 teeth */
-    {15754u, 1446u, 7330u, 8192u, 7u},        /* 7 turns + 12.5 teeth */
-    {16383u, 1927u, 7760u, 8548u, 7u},        /* 7 turns + last count */
-    {8192u, 6264u, 5605u, 4630u, 0u},         /* 0 turns + 1/2 turn */
-    {1234u, 14436u, 14641u, 14944u, 4000u},   /* 4000 turns + 1234 */
-    {16383u, 16383u, 16383u, 16383u, 7428u},  /* last count of the range */
-    {3000u, 12896u, 7227u, 9531u, 1234u},     /* 1234 turns + 3000 */
+    {0u, 10601u, 3449u, 712u, 7u},            /* 7 turns, theta = 0 */
+    {631u, 10119u, 3018u, 356u, 7u},          /* 7 turns + half a tooth */
+    {2000u, 9072u, 2081u, 15966u, 7u},        /* 7 turns + 1.6 teeth */
+    {4096u, 7469u, 647u, 14781u, 7u},         /* 7 turns + 1/4 turn */
+    {8192u, 4337u, 14228u, 12466u, 7u},       /* 7 turns + 1/2 turn, tooth edge */
+    {12000u, 1425u, 11623u, 10314u, 7u},      /* 7 turns + 9.5 teeth */
+    {15754u, 14938u, 9054u, 8192u, 7u},       /* 7 turns + 12.5 teeth */
+    {16383u, 14457u, 8624u, 7836u, 7u},       /* 7 turns + last count */
+    {8192u, 10120u, 10779u, 11754u, 0u},      /* 0 turns + 1/2 turn */
+    {1234u, 1948u, 1743u, 1440u, 4000u},      /* 4000 turns + 1234 */
+    {16383u, 1u, 1u, 1u, 7428u},              /* last count of the range */
+    {3000u, 3488u, 9157u, 6853u, 1234u},      /* 1234 turns + 3000 */
 };
 
 static void TestGoldenSamples()
@@ -486,10 +494,10 @@ static void TestGoldenSamples()
 
     /* One driven tooth ahead of the same physical sample: the guard must
      * reject it instead of accepting a misread position. */
-    GearAngles reference = {{4096u, 8915u, 15737u, 1603u}};
+    GearAngles reference = {{4096u, 7469u, 647u, 14781u}};
     GearAngles misread = reference;
     misread[EncoderRole::Gear3] =
-        2137u; /* next tooth centre, 3 * 16384 / 23 */
+        14069u; /* next tooth-slot centre (decoder numbering) at this angle */
     GearDecoder decoder;
     CHECK(decoder.Decode(reference).IsValid);
     GearPosition position = decoder.Decode(misread);
@@ -499,7 +507,7 @@ static void TestGoldenSamples()
      * too, and tracking stays on the last accepted position. */
     misread = reference;
     misread[EncoderRole::Gear3] =
-        15672u; /* Gear3's reading at 7 turns exactly */
+        712u; /* Gear3's reading at 7 turns exactly */
     position = decoder.Decode(misread);
     CHECK(!position.IsValid);
     CHECK(decoder.Decode(reference).IsValid);
@@ -639,6 +647,45 @@ static void TestSlotQuantization()
     }
 }
 
+/* A little mechanical play at a tooth-slot boundary must not knock the
+ * decode hundreds of turns away: the rounded CRT jumps when the tooth position tips
+ * across the boundary, but the continuous tooth position is only a few
+ * counts from where the tracker expects it. */
+static void TestTrackingAbsorbsSlotBoundaryPlay()
+{
+    std::printf("small play at a tooth boundary keeps the tracked position\n");
+    const uint32_t turns = 4000u;
+    const size_t gearIndex = 2u; /* 23T: the narrowest tooth slot */
+    const uint32_t teeth = GearConfig::DrivenTeethCounts[gearIndex];
+    const int32_t halfSlot = static_cast<int32_t>(
+        Mt6701::CountsPerTurn / 2u / teeth);
+
+    /* Magnet seating has parked this wheel's tooth position just inside its
+       slot */
+    GearAngles reference = CreateAnglesFor(turns);
+    DrivenAngleAt(reference, gearIndex) =
+        AddOffset(DrivenAngleAt(reference, gearIndex), halfSlot - 2);
+
+    GearDecoder decoder;
+    GearPosition position = decoder.Decode(reference);
+    CHECK(position.IsValid);
+    CHECK(position.Turns == turns);
+
+    /* Taking up play moves the tooth position across the rounding boundary: a fresh
+     * decoder's CRT flips by a multiple of the other gears' product ... */
+    GearAngles played = reference;
+    DrivenAngleAt(played, gearIndex) =
+        AddOffset(DrivenAngleAt(played, gearIndex), 4);
+    GearDecoder fresh;
+    CHECK(fresh.Decode(played).Turns != turns);
+
+    /* ... but from the tracked tooth position this sample is still the same
+       turn. */
+    position = decoder.Decode(played);
+    CHECK(position.IsValid);
+    CHECK(position.Turns == turns);
+}
+
 static void TestNoiseAndSmallSteps()
 {
     std::printf("sub-slot noise is absorbed, small steps accepted\n");
@@ -775,10 +822,11 @@ static void TestSlewGuardSemantics()
 static void TestMisreadInvariants()
 {
     std::printf("misreads are either rejected or within one turn of the truth\n");
-    /* The slew guard's contract can be checked as an equivalence: a decode
-     * is accepted exactly when its circular distance from the previous
-     * accepted sample is at most GearConfig::MaxTurnsDelta.  Perturb one
-     * gear (or two, correlated) and verify the invariant holds. */
+    /* The tracker's contract is one-way: an accepted decode is always
+     * within GearConfig::MaxTurnsDelta of the previous accepted sample (the
+     * tooth-position match never selects a farther candidate), while a rejected
+     * sample may still happen to decode close.  Perturb one gear (or two,
+     * correlated) and verify no dangerous accept slips through. */
     const uint32_t referenceTurns[] = {7u, 4000u};
     const int32_t midSlotOffsets[] = {1800, -1800}; /* gear3-only, mid-gap */
 
@@ -819,8 +867,9 @@ static void TestMisreadInvariants()
                         AddOffset(DrivenAngleAt(angles, gearIndex),
                                   midSlotOffsets[offsetIndex]);
                     GearPosition position = decoder.Decode(angles);
-                    CHECK((CircularDistance(position.Turns, referenceTurn) <=
-                           GearConfig::MaxTurnsDelta) == position.IsValid);
+                    CHECK(!position.IsValid ||
+                          CircularDistance(position.Turns, referenceTurn) <=
+                              GearConfig::MaxTurnsDelta);
                 }
             }
             else
@@ -836,8 +885,9 @@ static void TestMisreadInvariants()
                         AddOffset(DrivenAngleAt(angles, gearIndex),
                                   offsets[offsetIndex]);
                     GearPosition position = decoder.Decode(angles);
-                    CHECK((CircularDistance(position.Turns, referenceTurn) <=
-                           GearConfig::MaxTurnsDelta) == position.IsValid);
+                    CHECK(!position.IsValid ||
+                          CircularDistance(position.Turns, referenceTurn) <=
+                              GearConfig::MaxTurnsDelta);
                 }
             }
         }
@@ -861,8 +911,9 @@ static void TestMisreadInvariants()
             DrivenAngleAt(angles, 2u) =
                 AddOffset(DrivenAngleAt(angles, 2u), -fullSlotOffsets[2]);
             GearPosition position = decoder.Decode(angles);
-            CHECK((CircularDistance(position.Turns, referenceTurn) <=
-                   GearConfig::MaxTurnsDelta) == position.IsValid);
+            CHECK(!position.IsValid ||
+                  CircularDistance(position.Turns, referenceTurn) <=
+                      GearConfig::MaxTurnsDelta);
         }
         {
             GearDecoder decoder;
@@ -874,8 +925,9 @@ static void TestMisreadInvariants()
             DrivenAngleAt(angles, 1u) =
                 AddOffset(DrivenAngleAt(angles, 1u), fullSlotOffsets[1]);
             GearPosition position = decoder.Decode(angles);
-            CHECK((CircularDistance(position.Turns, referenceTurn) <=
-                   GearConfig::MaxTurnsDelta) == position.IsValid);
+            CHECK(!position.IsValid ||
+                  CircularDistance(position.Turns, referenceTurn) <=
+                      GearConfig::MaxTurnsDelta);
         }
         {
             GearDecoder decoder;
@@ -887,8 +939,9 @@ static void TestMisreadInvariants()
             DrivenAngleAt(angles, 2u) =
                 AddOffset(DrivenAngleAt(angles, 2u), -fullSlotOffsets[2]);
             GearPosition position = decoder.Decode(angles);
-            CHECK((CircularDistance(position.Turns, referenceTurn) <=
-                   GearConfig::MaxTurnsDelta) == position.IsValid);
+            CHECK(!position.IsValid ||
+                  CircularDistance(position.Turns, referenceTurn) <=
+                      GearConfig::MaxTurnsDelta);
         }
     }
 }
@@ -960,6 +1013,7 @@ int main()
     TestReadSkew();
     TestAngleEdges();
     TestSlotQuantization();
+    TestTrackingAbsorbsSlotBoundaryPlay();
     TestNoiseAndSmallSteps();
     TestWrapSeam();
     TestSlewGuardSemantics();

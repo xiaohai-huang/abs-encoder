@@ -4,7 +4,6 @@
  *        are declared in gear_config.h).
  *
  * HOW IT WORKS (plain language):
- *
  *   The input shaft sits at N whole turns plus a fraction theta of the
  *   current turn.  N is what the decoder must find; theta is read directly
  *   by the Sun encoder.  Each driven gear is a clock that shows only a
@@ -18,10 +17,12 @@
  *
  *      One full input turn feeds InputTeeth teeth through the mesh, so over
  *      N + theta turns the gear is pushed by InputTeeth * (N + theta) teeth.
- *      That mixes the useful N with the already-known theta; subtract
- *      theta's share, InputTeeth * theta (the Sun encoder supplies theta),
- *      and round to the nearest tooth.  What remains is the number of input
- *      teeth passed during whole turns, modulo the gear's own tooth count:
+ *      A driven gear meshes with the sun, though, so it turns -- and its
+ *      MT6701 counts -- in the opposite direction; the decoder reverses that
+ *      reading first.  Then it subtracts theta's share, InputTeeth * theta
+ *      (the Sun encoder supplies theta), and rounds to the nearest tooth.
+ *      What remains is the number of input teeth passed during whole turns,
+ *      modulo the gear's own tooth count:
  *
  *        tooth_i = (N * InputTeeth) mod teeth_i
  *
@@ -38,16 +39,24 @@
  *
  *        N = y * inverse(InputTeeth, M) mod M
  *
- *   4. Reject physically impossible jumps (slew guard).
+ *      That CRT solve is the absolute fix at power-up/reset.  While the
+ *      shaft is tracked, the decoder compares the continuous de-rotated
+ *      tooth position (which advances InputTeeth teeth per input turn)
+ *      against the candidate turn counts within the slew limit.  This
+ *      follows the shaft through tooth-slot rounding boundaries, where a
+ *      small mechanical error would make the rounded CRT jump by hundreds
+ *      of turns; a one-tooth misread is a whole tooth away and is still
+ *      rejected.
  *
  * Worked example with the numbers in gear_config.h (13 input teeth; driven
  * gears 17/19/23; 16384 counts per turn; M = 7429).  Put the input at 3.25
  * turns: N = 3, theta = 0.25, and the Sun encoder reads 4096 counts.  All
- * three gears are pushed by 13 * 3.25 = 42.25 teeth, so their own angles are
- * 42.25 mod 17/19/23 = 8.25/4.25/19.25 pitches, which their sensors report
- * as about 7951/3665/13713 counts.  Removing theta's share turns those into
- * tooth numbers 5/1/16 -- the same 39 input teeth seen mod 17/19/23.  The
- * CRT sum is 39, and 39 * inverse(13, 7429) mod 7429 = 3, recovering N = 3.
+ * three gears are pushed by 13 * 3.25 = 42.25 teeth, so reversed into the
+ * sun's frame their phases are 42.25 mod 17/19/23 = 8.25/4.25/19.25 pitches
+ * (the chips themselves count the opposite way; see ComputeToothPosition).
+ * Removing theta's share (13 * 0.25 = 3.25 teeth) leaves 39 input teeth,
+ * which is 5/1/16 mod 17/19/23.  The CRT sum is 39, and
+ * 39 * inverse(13, 7429) mod 7429 = 3, recovering N = 3.
  */
 #include "gear_decode.h"
 
@@ -123,20 +132,43 @@ static uint16_t ComputeSpotlight(uint16_t teeth)
 }
 
 /**
- * Tooth number of one driven gear: the gear's measured angle, converted to
- * tooth pitches, with the Sun encoder's within-turn share removed, then
- * rounded to the nearest tooth.  Without the subtraction the fraction of the
- * current input turn would be mistaken for whole turns (see the file
- * overview).
+ * Sun-de-rotated tooth position of one driven gear, before rounding: the raw
+ * angle scaled by the gear's teeth with the sun's within-turn motion removed,
+ * in 1/CountsPerTurn tooth units.  Without the subtraction, the fraction of
+ * the current turn that the driven gears have already travelled would be
+ * mistaken for whole turns (see the file overview).
  *
- * Example: rawSensorCount 7951 on a 17-tooth gear with sunSensorCount 4096
- * (quarter turn) gives 7951 * 17 - 13 * 4096 = 81,919; dividing by 16384 and
- * rounding yields tooth 5.
+ * The chip counts the driven gear in the direction the gear physically
+ * turns: opposite to the sun (external mesh).  Negating the raw count puts
+ * the wheel back in the sun's frame, so the scaled tooth position grows with
+ * the input position instead of running away from it.  Then the sun
+ * contributes InputTeeth * sunSensorCount of the same 1/CountsPerTurn tooth
+ * units, because one sun turn advances every driven gear by InputTeeth
+ * teeth.
+ *
+ * The tooth position advances by exactly 13 * CountsPerTurn per whole input
+ * turn and is independent of the within-turn angle, which makes it the
+ * quantity the tracker compares against the last accepted position.
  *
  * The code stays integer and divides by CountsPerTurn only once, at the end:
  * `rawSensorCount * teeth` is the pitch value times CountsPerTurn, and the
- * sun count is scaled the same way (one sun turn advances every driven gear
- * by InputTeeth teeth), so subtracting the two terms is exact.
+ * sun count is scaled the same way, so subtracting the two terms is exact.
+ */
+static int32_t ComputeToothPosition(uint16_t rawSensorCount, uint16_t teeth,
+                                    uint16_t sunSensorCount)
+{
+    return -static_cast<int32_t>(rawSensorCount) * teeth -
+           static_cast<int32_t>(GearConfig::InputTeeth) * sunSensorCount;
+}
+
+/**
+ * One driven gear's tooth number: the tooth position rounded to the nearest
+ * tooth.  Used by the absolute (CRT) solve, which has no previous position to
+ * compare against.
+ *
+ * Example: rawSensorCount 8433 on a 17-tooth gear with sunSensorCount 4096
+ * (quarter turn) gives -8433 * 17 - 13 * 4096 = -196,609; dividing by 16384
+ * and rounding yields -12, i.e. tooth 5 after wrapping.
  */
 static uint16_t ComputeToothNumber(uint16_t rawSensorCount, uint16_t teeth,
                                    uint16_t sunSensorCount)
@@ -144,8 +176,7 @@ static uint16_t ComputeToothNumber(uint16_t rawSensorCount, uint16_t teeth,
     const int32_t countsPerTurn =
         static_cast<int32_t>(Mt6701::CountsPerTurn);
     int32_t toothOffset =
-        static_cast<int32_t>(rawSensorCount) * teeth -
-        static_cast<int32_t>(GearConfig::InputTeeth) * sunSensorCount;
+        ComputeToothPosition(rawSensorCount, teeth, sunSensorCount);
 
     /* Round to the nearest tooth (half away from zero), then wrap into
      * [0, teeth): a reading at the top of the circle maps to tooth 0. */
@@ -167,6 +198,38 @@ static uint16_t ComputeToothNumber(uint16_t rawSensorCount, uint16_t teeth,
     }
     return static_cast<uint16_t>(toothNumber);
 }
+
+/** Reduce a tooth position into [0, period). */
+static int32_t ReduceToothPosition(int32_t position, int32_t period)
+{
+    position %= period;
+    return (position < 0) ? position + period : position;
+}
+
+/** Reduce a tooth-position difference into (-period/2, period/2]. */
+static int32_t WrapToothPositionDifference(int32_t difference, int32_t period)
+{
+    difference %= period;
+    if (difference > period / 2)
+    {
+        difference -= period;
+    }
+    else if (difference < -(period / 2))
+    {
+        difference += period;
+    }
+    return difference;
+}
+
+/* Tracking tolerance, in tooth-position units: half a tooth.  The measured
+ * tooth position must stay within this of the tooth position predicted for a
+ * candidate turn count.  One input turn shifts every gear's tooth position by
+ * InputTeeth (13) teeth, so the wrong candidate is at least four teeth away;
+ * a one-tooth sensor slip is a full tooth away.  Half a tooth absorbs the
+ * mechanical error produced by backlash and magnet seating without confusing
+ * either. */
+static constexpr int32_t ToothPositionTolerance =
+    static_cast<int32_t>(Mt6701::CountsPerTurn) / 2;
 
 /**
  * Convert the four role-indexed sensor readings into an absolute sun-gear
@@ -212,6 +275,7 @@ GearDecoder::GearDecoder()
     : _initialized(false)
     , _lastAcceptedTurns(0u)
     , _hasPreviousReading(false)
+    , _toothPosition{}
     , _spotlights{}
     , _inputTeethInverse(0u)
 {
@@ -233,6 +297,11 @@ GearDecoder::GearDecoder()
 bool GearDecoder::IsInitialized() const
 {
     return _initialized;
+}
+
+bool GearDecoder::HasFix() const
+{
+    return _hasPreviousReading;
 }
 
 bool GearDecoder::ValidateGeometry()
@@ -264,6 +333,96 @@ void GearDecoder::Reset()
     _hasPreviousReading = false;
 }
 
+/** Record the tooth position of every driven gear at an accepted sample. */
+void GearDecoder::CaptureToothPosition(const GearAngles& angles)
+{
+    const uint16_t sunSensorCount = angles[EncoderRole::Sun];
+    for (size_t i = 0u; i < GearConfig::DrivenCount; i++)
+    {
+        const uint16_t teeth = GearConfig::DrivenTeethCounts[i];
+        const int32_t  period = static_cast<int32_t>(teeth) *
+                               static_cast<int32_t>(Mt6701::CountsPerTurn);
+        _toothPosition[i] = ReduceToothPosition(
+            ComputeToothPosition(angles[GearConfig::DrivenRole(i)], teeth,
+                                 sunSensorCount),
+            period);
+    }
+}
+
+/** Move the recorded tooth position forward by `delta` whole input turns. */
+void GearDecoder::AdvanceToothPosition(int32_t delta)
+{
+    const int32_t advance =
+        static_cast<int32_t>(GearConfig::InputTeeth) * delta *
+        static_cast<int32_t>(Mt6701::CountsPerTurn);
+    for (size_t i = 0u; i < GearConfig::DrivenCount; i++)
+    {
+        const int32_t period = static_cast<int32_t>(
+                                   GearConfig::DrivenTeethCounts[i]) *
+                               static_cast<int32_t>(Mt6701::CountsPerTurn);
+        _toothPosition[i] =
+            ReduceToothPosition(_toothPosition[i] + advance, period);
+    }
+}
+
+/**
+ * Find the turn count within GearConfig::MaxTurnsDelta of the last accepted
+ * one whose predicted driven-gear tooth positions match this sample.  Returns
+ * false when no candidate is consistent (a misread or a stale wheel).
+ */
+bool GearDecoder::MatchCandidateTurns(const GearAngles& angles, int32_t& delta,
+                                      uint16_t& turns) const
+{
+    const uint16_t sunSensorCount = angles[EncoderRole::Sun];
+    const int32_t  maxDelta = static_cast<int32_t>(GearConfig::MaxTurnsDelta);
+    bool           found = false;
+    int32_t        bestWorstError = 0;
+
+    for (int32_t candidateDelta = -maxDelta; candidateDelta <= maxDelta;
+         candidateDelta++)
+    {
+        int32_t worstError = 0;
+        for (size_t i = 0u; i < GearConfig::DrivenCount; i++)
+        {
+            const uint16_t teeth = GearConfig::DrivenTeethCounts[i];
+            const int32_t  period = static_cast<int32_t>(teeth) *
+                                   static_cast<int32_t>(Mt6701::CountsPerTurn);
+            const int32_t predictedPosition =
+                _toothPosition[i] +
+                static_cast<int32_t>(GearConfig::InputTeeth) *
+                    candidateDelta *
+                    static_cast<int32_t>(Mt6701::CountsPerTurn);
+            const int32_t measuredPosition = ComputeToothPosition(
+                angles[GearConfig::DrivenRole(i)], teeth, sunSensorCount);
+            const int32_t positionError = WrapToothPositionDifference(
+                measuredPosition - predictedPosition, period);
+            const int32_t magnitude =
+                (positionError < 0) ? -positionError : positionError;
+            if (magnitude > worstError)
+            {
+                worstError = magnitude;
+            }
+        }
+        if (worstError <= ToothPositionTolerance &&
+            (!found || worstError < bestWorstError))
+        {
+            found = true;
+            bestWorstError = worstError;
+            delta = candidateDelta;
+
+            int32_t candidate = static_cast<int32_t>(_lastAcceptedTurns) +
+                                candidateDelta;
+            candidate %= static_cast<int32_t>(GearConfig::TurnRange);
+            if (candidate < 0)
+            {
+                candidate += static_cast<int32_t>(GearConfig::TurnRange);
+            }
+            turns = static_cast<uint16_t>(candidate);
+        }
+    }
+    return found;
+}
+
 GearPosition GearDecoder::Decode(const GearAngles& angles)
 {
     GearPosition result;
@@ -276,37 +435,34 @@ GearPosition GearDecoder::Decode(const GearAngles& angles)
         return result;
     }
 
-    /* Decode the absolute turn count; the sun angle strips the driven gears'
-     * within-turn motion before the CRT. */
-    uint16_t currentTurns =
+    /* The CRT solve is the absolute answer; while there is no reference it
+     * is also the position, and after tracking fails .Turns still carries
+     * this rejected decode for the register map. */
+    const uint16_t currentTurns =
         ComputeAbsoluteTurns(angles, _spotlights, _inputTeethInverse);
     result.Turns = currentTurns;
 
-    /* Step 4: Slew guard — reject physically impossible jumps */
-    if (_hasPreviousReading)
+    if (!_hasPreviousReading)
     {
-        uint32_t forwardDistance =
-            (currentTurns + GearConfig::TurnRange - _lastAcceptedTurns) %
-            GearConfig::TurnRange;
-
-        /* Use shortest circular distance */
-        uint32_t shortestDistance = forwardDistance;
-        if (shortestDistance > GearConfig::TurnRange / 2u)
-        {
-            shortestDistance = GearConfig::TurnRange - shortestDistance;
-        }
-
-        if (shortestDistance > GearConfig::MaxTurnsDelta)
-        {
-            /* Implausible jump — likely a sensor misread. Tracking stays on
-             * the last accepted turn count; the caller sees IsValid false. */
-            return result;
-        }
+        /* Absolute fix: this sample is the reference. */
+        _lastAcceptedTurns = currentTurns;
+        _hasPreviousReading = true;
+        CaptureToothPosition(angles);
+        result.IsValid = true;
+        return result;
     }
 
-    /* Accept this reading */
-    _lastAcceptedTurns = currentTurns;
-    _hasPreviousReading = true;
-    result.IsValid = true;
+    /* Track the continuous tooth position within the slew limit.  Unlike the
+     * rounded tooth numbers, it does not jump when a gear's tooth position
+     * sits on a slot boundary and mechanical play tips it across. */
+    int32_t  acceptedDelta = 0;
+    uint16_t acceptedTurns = _lastAcceptedTurns;
+    if (MatchCandidateTurns(angles, acceptedDelta, acceptedTurns))
+    {
+        _lastAcceptedTurns = acceptedTurns;
+        AdvanceToothPosition(acceptedDelta);
+        result.Turns = acceptedTurns;
+        result.IsValid = true;
+    }
     return result;
 }

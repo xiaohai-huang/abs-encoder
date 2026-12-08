@@ -40,10 +40,10 @@ All registers are read-only, little-endian on the wire:
 
 The status byte carries the whole sample verdict in one register: it
 reads exactly `0x01` when the last sample was **fresh and accepted** (all
-four encoder reads succeeded AND the slew guard passed); bits 1..4 name
+four encoder reads succeeded AND the tracker accepted the sample); bits 1..4 name
 any encoder whose read failed — bit1 = Sun, bit2 = Gear1, bit3 = Gear2,
 bit4 = Gear3 (EncoderRole order); `0x00` means all reads were clean but
-the slew guard rejected the decode.  `seq` increments once per sample
+the tracker rejected the sample as implausible.  `seq` increments once per sample
 whether the sample was accepted or not.
 
 That role order is also the map's **wheel index** 0..3, and it numbers
@@ -55,8 +55,8 @@ diagnostics `0x23`.
 
 The position count is the whole input-shaft travel in fine-angle steps:
 `counts = turns * 16384 + angle`, where `turns` (0 .. 7428) comes from the
-gear phases and `angle` (0 .. 16383) is the 14-bit fine angle within the
-turn.  The combined value is a 27-bit integer that counts continuously
+gear tooth positions and `angle` (0 .. 16383) is the 14-bit fine angle
+within the turn.  The combined value is a 27-bit integer that counts continuously
 across the turn boundary — it never jumps at the seam.
 
 The `max` register is the full-scale count of this build: the value a
@@ -98,9 +98,9 @@ the same sample as `pos`/`status`/`seq` (one transaction, one sample) — the
 very readings the decode consumed.  They are useful on bring-up and in the
 field when the decoded position alone cannot say *which* wheel is unhappy:
 the Sun register repeats the low 14 bits of `pos`, and the three driven
-registers show the gear phases behind its turn count (a driven wheel turns
-13/teeth of a turn per input turn, so Gear1 runs 13/17 as fast as the
-input shaft).
+registers show the gear tooth positions behind its turn count (a driven
+wheel turns 13/teeth of a turn per input turn, so Gear1 runs 13/17 as fast
+as the input shaft).
 
 The registers are diagnostic only: `pos` (0x00) stays the certified result,
 and a host that only wants the position can ignore 0x0B..0x12 entirely.  A
@@ -218,7 +218,7 @@ the same sample that raised the bit.
 ## Behaviour notes
 
 - Position bytes are always the latest decode.  The status valid bit
-  clears when the slew guard rejects a sample (misread gear, see
+  clears when the tracker rejects a sample (misread gear, see
   docs/architecture.md) or when any encoder read fails on that sample; a
   rejected sample still publishes its decoded count with `valid = 0`, so a
   host can decide whether to use it.  Status bits 1..4 say which
@@ -276,8 +276,8 @@ the same sample that raised the bit.
   8) is not part of this product; the firmware ignores it.
 - **No transport CRC.** The map deliberately has no payload checksum:
   I2C's byte-level ACK covers framing on the wire, sample integrity is
-  already guaranteed before publishing (SSI CRC-6, chip status, slew
-  guard), and liveness is covered by the sample counter (0x05).  If the
+  already guaranteed before publishing (SSI CRC-6, chip status, tracking
+  check), and liveness is covered by the sample counter (0x05).  If the
   bus environment ever demands it, an SMBus-style PEC byte can be
   appended without breaking the map.
 

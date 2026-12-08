@@ -5,7 +5,7 @@
  * One Snapshot holds everything the map exports: the absolute position
  * count (turns * PositionRegister::CountsPerTurn + angle, little-endian on
  * the wire), the self-consistent status byte (bit0: sample fresh and
- * slew-accepted; bits 1..4: which encoder(s) failed the last read), the
+ * tracker-accepted; bits 1..4: which encoder(s) failed the last read), the
  * 16-bit sample counter (liveness for the host), each gear's own measured
  * angle and one 8-byte diagnostics block per wheel.  Update() fills the
  * Snapshot in the sample loop; Read() copies it once at address-match
@@ -87,7 +87,7 @@ void PositionRegister::Update(const GearPosition& position,
     }
 
     /* one byte carries both verdicts, so they can never disagree:
-       the valid bit only when every read succeeded and the slew guard
+       the valid bit only when every read succeeded and the tracker
        accepted, plus one bit per failed encoder read (bits 1..4) */
     snapshot.Status = static_cast<uint8_t>(
         health | ((position.IsValid && health == 0u) ? StatusValid : 0u));

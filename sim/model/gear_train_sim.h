@@ -5,9 +5,10 @@
  *
  * Header-only so the chip simulator, the integration harness and the
  * standalone decoder test share one model of the hardware.  The model is
- * written from the mechanics, not from the decoder: a driven wheel turns
- * InputTeeth/teeth revolutions per input revolution, and its chip reports
- * that wheel's absolute angle.
+ * written from the mechanics, not from the decoder: a driven wheel meshes
+ * with the sun, so it turns InputTeeth/teeth revolutions per input
+ * revolution in the opposite sense, and its chip reports that wheel's
+ * absolute angle.
  */
 #ifndef SIM_GEAR_TRAIN_SIM_H
 #define SIM_GEAR_TRAIN_SIM_H
@@ -41,14 +42,18 @@ inline uint16_t SunAngle(uint32_t inputCounts)
 }
 
 /** Driven wheel angle in counts.  The wheel turns InputTeeth/teeth
- *  revolutions per input revolution, so its fractional revolution is
- *  frac(inputCounts * InputTeeth / (teeth * 16384)).  inputCounts must be
- *  < ShaftRange (wrap it first). */
+ *  revolutions per input revolution in the opposite sense, so its
+ *  fractional revolution is frac(-inputCounts * InputTeeth / (teeth *
+ *  16384)).  inputCounts must be < ShaftRange (wrap it first). */
 inline uint16_t WheelAngle(uint32_t inputCounts, uint16_t teeth)
 {
-    uint32_t wheelCounts =
-        (GearConfig::InputTeeth * inputCounts) % (teeth * CountsPerTurn);
-    return static_cast<uint16_t>((wheelCounts + teeth / 2u) / teeth);
+    const uint32_t countsPerCycle = teeth * CountsPerTurn;
+    const uint32_t forwardPhase =
+        (GearConfig::InputTeeth * inputCounts) % countsPerCycle;
+    const uint32_t wheelCounts =
+        (countsPerCycle - forwardPhase) % countsPerCycle;
+    const uint32_t angle = (wheelCounts + teeth / 2u) / teeth;
+    return static_cast<uint16_t>(angle % CountsPerTurn); /* 16384 -> 0 */
 }
 
 /** All four wheel angles at one input position, indexed by EncoderRole.
