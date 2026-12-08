@@ -52,8 +52,9 @@
  * gears 17/19/23; 16384 counts per turn; M = 7429).  Put the input at 3.25
  * turns: N = 3, theta = 0.25, and the Sun encoder reads 4096 counts.  All
  * three gears are pushed by 13 * 3.25 = 42.25 teeth, so reversed into the
- * sun's frame their phases are 42.25 mod 17/19/23 = 8.25/4.25/19.25 pitches
- * (the chips themselves count the opposite way; see ComputeToothPosition).
+ * sun's frame their tooth positions are 42.25 mod 17/19/23 =
+ * 8.25/4.25/19.25 pitches (the chips themselves count the opposite way; see
+ * ComputeToothPosition).
  * Removing theta's share (13 * 0.25 = 3.25 teeth) leaves 39 input teeth,
  * which is 5/1/16 mod 17/19/23.  The CRT sum is 39, and
  * 39 * inverse(13, 7429) mod 7429 = 3, recovering N = 3.
