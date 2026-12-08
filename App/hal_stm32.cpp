@@ -215,12 +215,28 @@ extern "C" void HAL_I2C_ListenCpltCallback(I2C_HandleTypeDef* hi2c)
 
 extern "C" void HAL_I2C_ErrorCallback(I2C_HandleTypeDef* hi2c)
 {
-    if (hi2c->Instance == I2C1)
+    if (hi2c->Instance != I2C1)
+    {
+        return;
+    }
+
+    if ((hi2c->ErrorCode & HAL_I2C_ERROR_BERR) != 0u)
+    {
+        /* The F1 HAL's bus-error workaround asserts I2C_CR1_SWRST and leaves
+         * it asserted, which clears PE/ACK/OAR1: the slave stops answering
+         * until a reset.  Re-initialising clears SWRST and reprograms the
+         * peripheral from hi2c.Init (OwnAddress1 included).  It also clears
+         * ErrorCode, so the HAL does not disable the interrupts re-armed
+         * below when I2C_ITError() returns. */
+        (void)HAL_I2C_Init(hi2c);
+    }
+    else
     {
         __HAL_I2C_CLEAR_FLAG(hi2c, I2C_FLAG_AF | I2C_FLAG_BERR |
                                        I2C_FLAG_ARLO | I2C_FLAG_OVR);
-        HAL_I2C_EnableListen_IT(hi2c);
     }
+
+    HAL_I2C_EnableListen_IT(hi2c);
 }
 
 static Stm32Hal _stm32Hal;
